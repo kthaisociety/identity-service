@@ -97,8 +97,9 @@ This prototype rejects `prompt` (including `prompt=none`) and `max_age` until fo
 and silent login are implemented. Apps should request `offline_access` and have their backend renew tokens
 at `/oauth/token` with `grant_type=refresh_token`, rather than use silent iframe renewal.
 Apps verify access JWTs against `/keys`, including issuer, audience and expiry. Access tokens last one hour;
-refresh tokens rotate and expire after 30 days when the app requests `offline_access`. The identity browser
-session lasts 12 hours. On logout, the app backend uses its saved ID token as the logout hint, revokes its
+refresh tokens rotate and each expires within 30 days when the app requests `offline_access`; renewal stops
+90 days after the original sign-in. The identity browser session lasts 12 hours. On logout, the app backend
+uses its saved ID token as the logout hint, revokes its
 refresh token at `/revoke`, and clears its own session. It then sends the browser to `/end_session` with
 that ID token as `id_token_hint`; GET and POST are supported. Identity validates the hint, client and return
 URL before changing anything. A matching live
