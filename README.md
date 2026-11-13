@@ -100,9 +100,10 @@ at `/oauth/token` with `grant_type=refresh_token`, rather than use silent iframe
 Apps verify access JWTs against `/keys`, including issuer, audience and expiry. Access tokens last one hour;
 refresh tokens rotate and each expires within 30 days when the app requests `offline_access`; renewal stops
 90 days after the original sign-in. Reusing a rotated refresh token revokes that sign-in's refresh-token
-chain, so app backends must coordinate refreshes for each session. The identity browser session lasts
-12 hours. On logout, the app backend uses its saved ID token as the logout hint, revokes its refresh token
-at `/revoke`, and clears its own session. It then sends the browser to `/end_session` with
+chain, so app backends must coordinate refreshes for each session. A `503` during refresh means a storage
+failure occurred before rotation or the rotation rolled back; the app can keep the token and retry.
+The identity browser session lasts 12 hours. On logout, the app backend uses its saved ID token as the
+logout hint, revokes its refresh token at `/revoke`, and clears its own session. It then sends the browser to `/end_session` with
 that ID token as `id_token_hint`; GET and POST are supported. Identity validates the hint, client and return
 URL before changing anything. A matching live
 identity session ends that user's identity sessions and the requesting app's refresh tokens. If the identity
