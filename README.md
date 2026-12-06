@@ -12,7 +12,8 @@ import, Workspace administration and app integration are later rollout steps.
 
 1. Read [`CONTEXT.md`](CONTEXT.md) for the vocabulary.
 2. Read the decisions in [`docs/adr/`](docs/adr/), including the [OIDC library](docs/adr/0006-zitadel-oidc-provider-library.md),
-   [SSO sessions](docs/adr/0007-postgres-sso-sessions.md), and [signing key](docs/adr/0008-single-configured-signing-key.md).
+   [SSO sessions](docs/adr/0007-postgres-sso-sessions.md), [signing key](docs/adr/0008-single-configured-signing-key.md),
+   and [refresh-token policy](docs/adr/0009-refresh-token-rotation-and-replay.md).
 3. Look at the existing services below for behavior that later rollout steps must preserve.
 
 ### What exists today
@@ -97,9 +98,11 @@ This prototype rejects `prompt` (including `prompt=none`) and `max_age` until fo
 and silent login are implemented. Apps should request `offline_access` and have their backend renew tokens
 at `/oauth/token` with `grant_type=refresh_token`, rather than use silent iframe renewal.
 Apps verify access JWTs against `/keys`, including issuer, audience and expiry. Access tokens last one hour;
-refresh tokens rotate and expire after 30 days when the app requests `offline_access`. The identity browser
-session lasts 12 hours. On logout, the app backend uses its saved ID token as the logout hint, revokes its
-refresh token at `/revoke`, and clears its own session. It then sends the browser to `/end_session` with
+refresh tokens rotate and each expires within 30 days when the app requests `offline_access`; renewal stops
+90 days after the original sign-in. Reusing a rotated refresh token revokes that sign-in's refresh-token
+chain, so app backends must coordinate refreshes for each session. The identity browser session lasts
+12 hours. On logout, the app backend uses its saved ID token as the logout hint, revokes its refresh token
+at `/revoke`, and clears its own session. It then sends the browser to `/end_session` with
 that ID token as `id_token_hint`; GET and POST are supported. Identity validates the hint, client and return
 URL before changing anything. A matching live
 identity session ends that user's identity sessions and the requesting app's refresh tokens. If the identity
