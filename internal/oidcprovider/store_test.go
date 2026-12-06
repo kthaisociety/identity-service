@@ -126,6 +126,29 @@ func TestRefreshTokenRotatesAndSessionEnds(t *testing.T) {
 	require.True(t, errors.Is(err, op.ErrInvalidRefreshToken))
 }
 
+func TestNarrowedRefreshKeepsOriginalScopesOnReplacement(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	userID, err := s.FindOrCreateGoogleUser(ctx, "google-1", "person@example.com")
+	require.NoError(t, err)
+	authTime := time.Now().UTC()
+	original := []string{"openid", "email", "offline_access"}
+	_, first, _, err := s.CreateAccessAndRefreshTokens(ctx,
+		&authRequest{ClientID: "app", UserID: userID, Scopes: "openid email offline_access", AuthTime: &authTime}, "")
+	require.NoError(t, err)
+
+	request, err := s.TokenRequestByRefreshToken(ctx, first)
+	require.NoError(t, err)
+	request.SetCurrentScopes([]string{"openid"})
+	require.Equal(t, []string{"openid"}, request.GetScopes())
+	_, second, _, err := s.CreateAccessAndRefreshTokens(ctx, request, first)
+	require.NoError(t, err)
+
+	replacement, err := s.TokenRequestByRefreshToken(ctx, second)
+	require.NoError(t, err)
+	require.Equal(t, original, replacement.GetScopes(), "narrowing one access token must not narrow future refreshes")
+}
+
 func newRefreshChain(t *testing.T, s *Store, userID string) string {
 	t.Helper()
 	authTime := time.Now().UTC()

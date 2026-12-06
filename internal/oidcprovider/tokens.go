@@ -13,6 +13,14 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+type refreshReplayHookKey struct{}
+
+// WithRefreshReplayHook reports a confirmed replay to the HTTP layer after
+// its family revocation commits, without passing the token or database error.
+func WithRefreshReplayHook(ctx context.Context, notify func()) context.Context {
+	return context.WithValue(ctx, refreshReplayHookKey{}, notify)
+}
+
 // CreateAccessToken gives ZITADEL an ID and one-hour expiry for a signed access
 // JWT. The JWT itself is not stored in Postgres.
 func (s *Store) CreateAccessToken(context.Context, op.TokenRequest) (string, time.Time, error) {
@@ -90,6 +98,9 @@ func (s *Store) CreateAccessAndRefreshTokens(ctx context.Context, request op.Tok
 				family.UserID != row.UserID || family.ClientID != row.ClientID || !previous.AuthTime.Equal(authTime) {
 				return invalidRefreshGrant()
 			}
+			// The access token may use a narrower scope from this request, but the
+			// replacement refresh token retains the family's original grant.
+			row.Scopes = previous.Scopes
 			if previous.UsedAt != nil {
 				// Commit the revocation before returning invalid_grant. Returning
 				// an error here would roll back the transaction.
@@ -115,6 +126,9 @@ func (s *Store) CreateAccessAndRefreshTokens(ctx context.Context, request op.Tok
 		return "", "", time.Time{}, err
 	}
 	if replayed {
+		if notify, ok := ctx.Value(refreshReplayHookKey{}).(func()); ok && notify != nil {
+			notify()
+		}
 		return "", "", time.Time{}, invalidRefreshGrant()
 	}
 	return uuid.NewString(), value, now.Add(accessTokenLifetime), nil

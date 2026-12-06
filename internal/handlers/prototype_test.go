@@ -380,9 +380,33 @@ func TestRefreshRejectsOldOriginalSignIn(t *testing.T) {
 	require.EqualValues(t, 1, count, "a rejected refresh must not issue another token")
 }
 
-func TestRefreshReplayRevokesOnlyThePresentedChain(t *testing.T) {
+func TestNarrowedRefreshDoesNotNarrowLaterRefreshes(t *testing.T) {
 	p := newPrototype(t)
 	_, tokens := p.issueLogoutTokens(t)
+	narrowed := p.request(http.MethodPost, "/oauth/token", url.Values{
+		"grant_type": {"refresh_token"}, "refresh_token": {tokens.RefreshToken}, "scope": {"openid"},
+	}, nil, "app", "secret")
+	require.Equal(t, http.StatusOK, narrowed.Code, narrowed.Body.String())
+	var first struct {
+		RefreshToken string `json:"refresh_token"`
+		Scope        string `json:"scope"`
+	}
+	require.NoError(t, json.Unmarshal(narrowed.Body.Bytes(), &first))
+	require.NotEmpty(t, first.RefreshToken)
+	require.Equal(t, "openid", first.Scope, "this token response uses the requested narrow scope")
+
+	restored := p.request(http.MethodPost, "/oauth/token", url.Values{
+		"grant_type": {"refresh_token"}, "refresh_token": {first.RefreshToken},
+		"scope": {"openid email offline_access"},
+	}, nil, "app", "secret")
+	require.Equal(t, http.StatusOK, restored.Code, "the next refresh may use the original grant")
+}
+
+func TestRefreshReplayRevokesOnlyThePresentedChain(t *testing.T) {
+	logs := captureSafeLogs(t)
+	p := newPrototype(t)
+	_, tokens := p.issueLogoutTokens(t)
+	logs.Reset()
 	decodeRefresh := func(response *httptest.ResponseRecorder) string {
 		t.Helper()
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
@@ -394,12 +418,19 @@ func TestRefreshReplayRevokesOnlyThePresentedChain(t *testing.T) {
 		return body.RefreshToken
 	}
 	second := decodeRefresh(p.refresh(tokens.RefreshToken, "app", "secret"))
+	require.NotContains(t, logs.String(), "sign_in_failed", "successful refresh must not log a failure")
+	logs.Reset()
 	require.Equal(t, http.StatusBadRequest, p.refresh(tokens.RefreshToken, "other", "other-secret").Code)
+	requireFailureCategory(t, logs, "token_exchange_failed", tokens.RefreshToken)
+	require.NotContains(t, logs.String(), "refresh_replay", "another client cannot trigger replay revocation")
 	third := decodeRefresh(p.refresh(second, "app", "secret"))
 
+	logs.Reset()
 	replayed := p.refresh(tokens.RefreshToken, "app", "secret")
 	require.Equal(t, http.StatusBadRequest, replayed.Code, replayed.Body.String())
 	require.Contains(t, replayed.Body.String(), "invalid_grant")
+	requireFailureCategory(t, logs, "refresh_replay", tokens.RefreshToken)
+	require.Equal(t, 1, bytes.Count(logs.Bytes(), []byte("sign_in_failed")))
 	require.Equal(t, http.StatusBadRequest, p.refresh(third, "app", "secret").Code)
 }
 
@@ -606,11 +637,14 @@ func TestExpiredIDTokenHintWithLiveSessionLogsOut(t *testing.T) {
 	require.NotEmpty(t, claims.GetSubject())
 	response := p.request(http.MethodGet, "/end_session?id_token_hint="+url.QueryEscape(expired), nil, cookie, "", "")
 	require.Equal(t, http.StatusFound, response.Code, response.Body.String())
-	var sessions, refreshes int64
+	var sessions, activeFamilies, refreshes int64
 	require.NoError(t, p.db.Raw("SELECT count(*) FROM oidc_sessions").Scan(&sessions).Error)
+	require.NoError(t, p.db.Raw("SELECT count(*) FROM oidc_refresh_families WHERE revoked_at IS NULL").Scan(&activeFamilies).Error)
 	require.NoError(t, p.db.Raw("SELECT count(*) FROM oidc_refresh_tokens").Scan(&refreshes).Error)
 	require.Zero(t, sessions)
-	require.Zero(t, refreshes)
+	require.Zero(t, activeFamilies)
+	require.EqualValues(t, 1, refreshes, "keep the token hash for replay detection")
+	require.Equal(t, http.StatusBadRequest, p.refresh(tokens.RefreshToken, "app", "secret").Code)
 }
 
 func TestLogoutWithIDTokenHintEndsSessionAndRefresh(t *testing.T) {
@@ -742,6 +776,8 @@ func TestLogoutWithoutLiveBrowserSessionPreservesRecords(t *testing.T) {
 			require.NoError(t, p.db.Raw("SELECT count(*) FROM oidc_refresh_tokens").Scan(&refreshes).Error)
 			require.EqualValues(t, 1, sessions)
 			require.EqualValues(t, 1, refreshes)
+			renewed := p.refresh(tokens.RefreshToken, "app", "secret")
+			require.Equal(t, http.StatusOK, renewed.Code, "logout without a live session must not revoke the app's refresh family")
 		})
 	}
 }

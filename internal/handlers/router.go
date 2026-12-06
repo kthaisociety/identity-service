@@ -92,10 +92,17 @@ func NewPublicRouter(d Deps) *gin.Engine {
 
 		r.GET("/end_session", endSession(d))
 		r.POST("/end_session", endSession(d))
+		r.Any("/oauth/token", func(c *gin.Context) {
+			ctx := oidcprovider.WithRefreshReplayHook(c.Request.Context(), func() {
+				markFailure(c, "refresh_replay")
+			})
+			c.Request = c.Request.WithContext(ctx)
+			d.Provider.ServeHTTP(c.Writer, c.Request)
+		})
 		// These OIDC routes need no identity handler logic; Gin passes each
 		// request to the provider's handler for that path.
 		for _, path := range []string{
-			"/.well-known/openid-configuration", "/oauth/token",
+			"/.well-known/openid-configuration",
 			"/keys", "/userinfo", "/oauth/introspect", "/revoke",
 		} {
 			r.Any(path, gin.WrapH(d.Provider))
