@@ -134,12 +134,17 @@ func reject(c *gin.Context, status int, category string) {
 	c.AbortWithStatus(status)
 }
 
-// postOnly rejects other methods before ZITADEL can read query parameters.
+// postOnly rejects other methods and URL queries before ZITADEL can read
+// credentials from a query string merged into the POST form.
 func postOnly(next gin.HandlerFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request.Method != http.MethodPost {
 			c.Header("Allow", http.MethodPost)
 			c.AbortWithStatus(http.StatusMethodNotAllowed)
+			return
+		}
+		if c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery {
+			c.AbortWithStatus(http.StatusBadRequest)
 			return
 		}
 		next(c)

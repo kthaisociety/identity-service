@@ -62,6 +62,64 @@ func TestGETRevokeCannotRevokeRefreshToken(t *testing.T) {
 	}
 }
 
+func TestPOSTTokenRejectsQueryWithoutConsumingAuthorizationCode(t *testing.T) {
+	p := newPrototype(t)
+	code, _, verifier := p.signIn(t)
+	form := url.Values{
+		"grant_type": {"authorization_code"}, "code": {code},
+		"redirect_uri": {"http://127.0.0.1:8012/callback"}, "code_verifier": {verifier},
+	}
+	for _, attempt := range []struct {
+		name string
+		path string
+		body url.Values
+	}{
+		{"credentials in query", "/oauth/token?" + form.Encode(), nil},
+		{"query with valid body", "/oauth/token?source=app", form},
+		{"empty query delimiter", "/oauth/token?", form},
+	} {
+		t.Run(attempt.name, func(t *testing.T) {
+			response := p.request(http.MethodPost, attempt.path, attempt.body, nil, "app", "secret")
+			require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+			requireTokenCacheHeaders(t, response)
+		})
+	}
+	require.Equal(t, http.StatusOK, p.exchange(code, verifier, "app", "secret", "http://127.0.0.1:8012/callback").Code,
+		"rejected URL queries must not consume the code")
+}
+
+func TestPOSTTokenRejectsRefreshTokenInQueryWithoutRotating(t *testing.T) {
+	p := newPrototype(t)
+	_, issued := p.issueLogoutTokens(t)
+	query := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {issued.RefreshToken}}
+	response := p.request(http.MethodPost, "/oauth/token?"+query.Encode(), nil, nil, "app", "secret")
+	require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+	requireTokenCacheHeaders(t, response)
+	require.Equal(t, http.StatusOK, p.refresh(issued.RefreshToken, "app", "secret").Code,
+		"rejected URL queries must not rotate the refresh token")
+}
+
+func TestPOSTRevokeRejectsQueryWithoutRevoking(t *testing.T) {
+	p := newPrototype(t)
+	_, issued := p.issueLogoutTokens(t)
+	form := url.Values{"token": {issued.RefreshToken}, "token_type_hint": {"refresh_token"}}
+	for _, attempt := range []struct {
+		name string
+		path string
+		body url.Values
+	}{
+		{"token in query", "/revoke?" + form.Encode(), nil},
+		{"query with valid body", "/revoke?source=app", form},
+	} {
+		t.Run(attempt.name, func(t *testing.T) {
+			response := p.request(http.MethodPost, attempt.path, attempt.body, nil, "app", "secret")
+			require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+		})
+	}
+	require.Equal(t, http.StatusOK, p.refresh(issued.RefreshToken, "app", "secret").Code,
+		"rejected URL queries must not revoke the refresh family")
+}
+
 func TestTokenRoutesRejectOtherMethods(t *testing.T) {
 	p := newPrototype(t)
 	for _, path := range []string{"/oauth/token", "/revoke"} {
