@@ -23,7 +23,7 @@ func accessTokenStatus(store *oidcprovider.Store) gin.HandlerFunc {
 			return
 		}
 		jti, ok := readTokenID(http.MaxBytesReader(c.Writer, c.Request.Body, 256))
-		if !ok || c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery {
+		if !ok {
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
 			return
 		}

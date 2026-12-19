@@ -39,6 +39,35 @@ DROP TABLE widgets;
 	require.NoError(t, database.MigrateFS(context.Background(), db, fixture))
 }
 
+func TestSignInRollbackDropsOnlyStagedFamilies(t *testing.T) {
+	db := databasetest.Open(t)
+	userID := "00000000-0000-0000-0000-000000000001"
+	require.NoError(t, db.Exec("INSERT INTO users (id, email) VALUES (?, ?)", userID, "person@example.com").Error)
+	require.NoError(t, db.Exec(`INSERT INTO oidc_sign_ins
+		(id, request_id, code_hash, user_id, client_id, redirect_uri, code_challenge,
+		 code_challenge_method, scopes, response_type, auth_time, state, access_expires_at, retain_until)
+		SELECT gen_random_uuid(), state, state, ?, 'app', 'https://app.example/callback',
+		 'challenge', 'S256', 'openid offline_access', 'code', now(), state, now() + interval '1 hour',
+		 now() + interval '91 days' FROM (VALUES ('issuing'), ('issued')) AS states(state)`, userID).Error)
+	require.NoError(t, db.Exec(`INSERT INTO oidc_refresh_families
+		(id, user_id, client_id, expires_at, sign_in_id)
+		SELECT gen_random_uuid(), user_id, client_id, now() + interval '90 days', id FROM oidc_sign_ins`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO oidc_refresh_tokens
+		(token_hash, family_id, user_id, client_id, scopes, auth_time, expires_at)
+		SELECT g.state, f.id, g.user_id, g.client_id, g.scopes, g.auth_time, now() + interval '30 days'
+		FROM oidc_sign_ins g JOIN oidc_refresh_families f ON g.id = f.sign_in_id`).Error)
+
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, os.DirFS("migrations"))
+	require.NoError(t, err)
+	_, err = provider.Down(t.Context())
+	require.NoError(t, err)
+	var remaining []string
+	require.NoError(t, db.Raw("SELECT token_hash FROM oidc_refresh_tokens").Scan(&remaining).Error)
+	require.Equal(t, []string{"issued"}, remaining)
+}
+
 func TestRefreshFamilyMigrationBackfillAndRollback(t *testing.T) {
 	db := databasetest.OpenEmpty(t)
 	ctx := context.Background()

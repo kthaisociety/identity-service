@@ -42,8 +42,8 @@ func tokenEndpoint(provider http.Handler) gin.HandlerFunc {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
 		defer cancel()
 		ctx, state := oidcprovider.TrackTokenRequest(ctx)
-		ctx = oidcprovider.WithRefreshReplayHook(ctx, func() {
-			markFailure(c, "refresh_replay")
+		ctx = oidcprovider.WithReplayHook(ctx, func(category string) {
+			markFailure(c, category)
 		})
 		buffered := &tokenResponseBuffer{header: make(http.Header)}
 		provider.ServeHTTP(buffered, c.Request.WithContext(ctx))

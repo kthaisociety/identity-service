@@ -98,6 +98,7 @@ func (s *Store) DeleteAuthRequest(ctx context.Context, id string) error {
 		return tokenStorageError(ctx)
 	}
 	if pending.ReplayedAt != nil {
+		reportReplay(ctx, "code_replay")
 		return oidc.ErrInvalidGrant()
 	}
 	return nil
@@ -128,7 +129,10 @@ func (s *Store) revokeCode(ctx context.Context, a replayRequest) error {
 		return tokenStorageError(ctx)
 	}
 	if id != "" {
-		s.invalidateSignIn(ctx, id)
+		reportReplay(ctx, "code_replay")
+		// Revocation is durable even if the caller disconnects. Give the
+		// cache write its own bounded timeout.
+		s.invalidateSignIn(context.WithoutCancel(ctx), id)
 	}
 	return oidc.ErrInvalidGrant()
 }

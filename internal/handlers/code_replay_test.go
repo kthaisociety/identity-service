@@ -32,6 +32,86 @@ func TestConcurrentCodeExchange(t *testing.T) {
 	require.Equal(t, 1, revoked)
 }
 
+func TestCodeExpiryAndReplayWindow(t *testing.T) {
+	logs := captureSafeLogs(t)
+	p := newPrototype(t)
+	expire := func() {
+		result := p.db.Exec("UPDATE oidc_auth_requests SET code_expires_at = now() - interval '1 second'")
+		require.NoError(t, result.Error)
+		require.EqualValues(t, 1, result.RowsAffected)
+	}
+	code, _, v := p.signIn(t)
+	// Cross the first-redemption deadline after the claim, before finalization.
+	w := p.withProbe(t, &exchangeProbe{onSign: expire}).exchange(code, v, "app", "secret", appCallback)
+	id, refresh := accessID(t, p, w)
+	require.NoError(t, p.db.Exec("UPDATE oidc_sign_ins SET created_at = now() - interval '2 minutes'").Error)
+
+	unused, _, verifier := p.signIn(t)
+	expire()
+	logs.Reset()
+	w = p.exchange(unused, verifier, "app", "secret", appCallback)
+	require.Equal(t, 400, w.Code)
+	require.Contains(t, w.Body.String(), "invalid_grant")
+	require.NotContains(t, logs.String(), "code_replay")
+	require.JSONEq(t, `{"revoked":false}`, checkStatus(p.internalRouter(), "internal-secret", "app", "secret", tokenBody(id)).Body.String())
+
+	w = p.exchange(code, v, "app", "secret", appCallback)
+	require.Equal(t, 400, w.Code)
+	requireFailureCategory(t, logs, "code_replay", id, code, refresh, v)
+	require.JSONEq(t, `{"revoked":true}`, checkStatus(p.internalRouter(), "internal-secret", "app", "secret", tokenBody(id)).Body.String())
+	require.Equal(t, 400, p.refresh(refresh, "app", "secret").Code)
+
+	require.NoError(t, p.db.Exec("UPDATE oidc_sign_ins SET retain_until = now()").Error)
+	logs.Reset()
+	require.Equal(t, 400, p.exchange(code, v, "app", "secret", appCallback).Code)
+	require.NotContains(t, logs.String(), "code_replay")
+}
+
+func TestReplayDuringSigningSuppressesBothResponses(t *testing.T) {
+	logs := captureSafeLogs(t)
+	p := newPrototype(t)
+	code, _, v := p.signIn(t)
+	logs.Reset()
+	probe := &exchangeProbe{onSign: func() {
+		w := p.exchange(code, v, "app", "secret", appCallback)
+		require.Equal(t, 400, w.Code)
+		require.JSONEq(t, `{"error":"invalid_grant"}`, w.Body.String())
+		require.NotContains(t, logs.String(), "code_replay", "only a pending marker has committed")
+	}}
+	w := p.withProbe(t, probe).exchange(code, v, "app", "secret", appCallback)
+	require.Equal(t, 400, w.Code)
+	require.JSONEq(t, `{"error":"invalid_grant"}`, w.Body.String())
+	requireFailureCategory(t, logs, "code_replay", code, v, probe.refresh, probe.jti)
+}
+
+func TestInvalidFirstExchangeNeverStagesASignIn(t *testing.T) {
+	p := newPrototype(t)
+	for _, tc := range []struct{ client, secret, verifierSuffix, redirect string }{
+		{"app", "wrong", "", appCallback},
+		{"other", "other-secret", "", appCallback},
+		{"app", "secret", "x", appCallback},
+		{"app", "secret", "", appCallback + "/"},
+	} {
+		code, _, v := p.signIn(t)
+		w := p.exchange(code, v+tc.verifierSuffix, tc.client, tc.secret, tc.redirect)
+		require.Contains(t, []int{400, 401}, w.Code)
+		require.Equal(t, 400, p.exchange(code, v, "app", "secret", appCallback).Code)
+	}
+	var count int64
+	require.NoError(t, p.db.Table("oidc_sign_ins").Count(&count).Error)
+	require.Zero(t, count)
+}
+
+func TestCodeClaimsFailureReturnsServiceUnavailable(t *testing.T) {
+	logs := captureSafeLogs(t)
+	p := newPrototype(t)
+	code, _, v := p.signIn(t)
+	require.NoError(t, p.db.Exec("ALTER TABLE user_roles RENAME TO unavailable").Error)
+	w := p.exchange(code, v, "app", "secret", appCallback)
+	assertSafeTokenServerError(t, w, 503, code)
+	requireFailureCategory(t, logs, "token_store_failed", code, v, "user_roles")
+}
+
 func TestExchangeStorageFailures(t *testing.T) {
 	for _, tc := range []struct{ name, table, condition string }{
 		{"grant", "oidc_sign_ins", "false"},
@@ -61,6 +141,7 @@ func TestExchangeStorageFailures(t *testing.T) {
 }
 
 func TestCodeStorageFailureAndRevocationCommit(t *testing.T) {
+	logs := captureSafeLogs(t)
 	p := newPrototype(t)
 	code, _, v := p.signIn(t)
 	exchange := func() *httptest.ResponseRecorder { return p.exchange(code, v, "app", "secret", appCallback) }
@@ -76,6 +157,7 @@ func TestCodeStorageFailureAndRevocationCommit(t *testing.T) {
 		EXECUTE FUNCTION fail_commit()`).Error)
 	assertSafeTokenServerError(t, exchange(), 503, code)
 	w := checkStatus(p.internalRouter(), "internal-secret", "app", "secret", tokenBody(id))
+	require.NotContains(t, logs.String(), "code_replay")
 	require.JSONEq(t, `{"revoked":false}`, w.Body.String())
 	_, next := accessID(t, p, p.refresh(refresh, "app", "secret"))
 	require.NoError(t, p.db.Exec("DROP TRIGGER fail_revocation ON oidc_sign_ins").Error)

@@ -67,6 +67,10 @@ func newPrototype(t *testing.T) *prototype {
 }
 
 func newPrototypeWithIssuer(t *testing.T, issuer string) *prototype {
+	return newPrototypeWithCache(t, issuer, "")
+}
+
+func newPrototypeWithCache(t *testing.T, issuer, redisURL string) *prototype {
 	t.Helper()
 	ginTestMode()
 	db := databasetest.Open(t)
@@ -79,6 +83,7 @@ func newPrototypeWithIssuer(t *testing.T, issuer string) *prototype {
 		appRedirectURI = "https://app.example/callback"
 	}
 	cfg := &config.Config{
+		RedisURL:            redisURL,
 		Issuer:              issuer,
 		SigningKeyPEMBase64: base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
 		CryptoKeyBase64:     base64.StdEncoding.EncodeToString(make([]byte, 32)),
@@ -89,6 +94,7 @@ func newPrototypeWithIssuer(t *testing.T, issuer string) *prototype {
 	}
 	store, encryptionKey, err := oidcprovider.NewStore(db, cfg)
 	require.NoError(t, err)
+	t.Cleanup(store.Close)
 	provider, err := oidcprovider.New(store, encryptionKey, cfg)
 	require.NoError(t, err)
 	google := new(fakeGoogle)

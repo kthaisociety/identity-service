@@ -134,8 +134,8 @@ func reject(c *gin.Context, status int, category string) {
 	c.AbortWithStatus(status)
 }
 
-// postOnly rejects other methods and URL queries before ZITADEL can read
-// credentials from a query string merged into the POST form.
+// postOnly rejects unsupported methods and URL queries before any handler
+// can merge credentials from the query string with the POST form.
 func postOnly(next gin.HandlerFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request.Method != http.MethodPost {
@@ -144,7 +144,7 @@ func postOnly(next gin.HandlerFunc) gin.HandlerFunc {
 			return
 		}
 		if c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery {
-			c.AbortWithStatus(http.StatusBadRequest)
+			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
 			return
 		}
 		next(c)
@@ -397,7 +397,7 @@ func NewInternalRouter(d Deps) *gin.Engine {
 
 	// Every route attached to v1 is protected by the requireServiceSecret middleware.
 	v1 := r.Group("/v1", tokenCacheHeaders, requireServiceSecret(d.ServiceSecret))
-	v1.POST("/access-tokens/revocation", accessTokenStatus(d.AuthStore))
+	v1.Any("/access-tokens/revocation", postOnly(accessTokenStatus(d.AuthStore)))
 
 	return r
 }

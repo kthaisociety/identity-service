@@ -21,17 +21,21 @@ import (
 
 func testStore(t *testing.T) *Store {
 	t.Helper()
+	store, _, err := NewStore(databasetest.Open(t), testStoreConfig(t))
+	require.NoError(t, err)
+	return store
+}
+
+func testStoreConfig(t *testing.T) *config.Config {
+	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 	pemKey := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: mustPKCS8(t, key)})
-	cfg := &config.Config{
+	return &config.Config{
 		SigningKeyPEMBase64: base64.StdEncoding.EncodeToString(pemKey),
 		CryptoKeyBase64:     base64.StdEncoding.EncodeToString(make([]byte, 32)),
 		Clients:             []config.Client{{ID: "app", Secret: "secret", RedirectURIs: []string{"http://127.0.0.1:8012/callback"}}},
 	}
-	store, _, err := NewStore(databasetest.Open(t), cfg)
-	require.NoError(t, err)
-	return store
 }
 
 func mustPKCS8(t *testing.T, key *rsa.PrivateKey) []byte {

@@ -13,12 +13,17 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-type refreshReplayHookKey struct{}
+type replayHookKey struct{}
 
-// WithRefreshReplayHook reports a confirmed replay to the HTTP layer after
-// its family revocation commits, without passing the token or database error.
-func WithRefreshReplayHook(ctx context.Context, notify func()) context.Context {
-	return context.WithValue(ctx, refreshReplayHookKey{}, notify)
+// WithReplayHook reports a fixed category only after revocation commits.
+func WithReplayHook(ctx context.Context, notify func(string)) context.Context {
+	return context.WithValue(ctx, replayHookKey{}, notify)
+}
+
+func reportReplay(ctx context.Context, category string) {
+	if notify, _ := ctx.Value(replayHookKey{}).(func(string)); notify != nil {
+		notify(category)
+	}
 }
 
 // ZITADEL forwards errors from token creation directly to the HTTP response.
@@ -164,9 +169,7 @@ func (s *Store) CreateAccessAndRefreshTokens(ctx context.Context, request op.Tok
 		return "", "", time.Time{}, oidc.ErrServerError()
 	}
 	if replayed {
-		if notify, ok := ctx.Value(refreshReplayHookKey{}).(func()); ok && notify != nil {
-			notify()
-		}
+		reportReplay(ctx, "refresh_replay")
 		return "", "", time.Time{}, invalidRefreshGrant()
 	}
 	return jti, value, exp, nil

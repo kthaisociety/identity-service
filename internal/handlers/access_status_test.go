@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/google/uuid"
@@ -107,6 +108,24 @@ func TestAccessStatus(t *testing.T) {
 	body := tokenBody(id)
 	require.Equal(t, 404, checkStatus(p.router, "internal-secret", "app", "secret", body).Code)
 	internal := p.internalRouter()
+	for _, method := range []string{"GET", "HEAD", "PUT", "DELETE", "OPTIONS"} {
+		r := httptest.NewRequest(method, statusRoute, nil)
+		r.Header.Set("X-Service-Secret", "internal-secret")
+		w := httptest.NewRecorder()
+		internal.ServeHTTP(w, r)
+		checkPOSTOnly(t, w)
+		requireTokenCacheHeaders(t, w)
+	}
+	for _, query := range []string{"?", "?jti=" + id} {
+		r := httptest.NewRequest(http.MethodPost, statusRoute+query, strings.NewReader(body))
+		r.Header.Set("X-Service-Secret", "internal-secret")
+		r.SetBasicAuth("app", "secret")
+		w := httptest.NewRecorder()
+		internal.ServeHTTP(w, r)
+		require.Equal(t, 400, w.Code)
+		require.JSONEq(t, `{"error":"invalid_request"}`, w.Body.String())
+		requireTokenCacheHeaders(t, w)
+	}
 	for _, tc := range []struct {
 		service, client, secret, body string
 		status                        int
@@ -146,6 +165,26 @@ func TestAccessStatus(t *testing.T) {
 	for _, sensitive := range []string{id, code, refresh, v, "eyJ", "secret", "private-credential", "person@example.com", "oidc_access_tokens"} {
 		require.NotContains(t, logs.String(), sensitive)
 	}
+}
+
+func TestAccessStatusFallsBackToPostgres(t *testing.T) {
+	server := miniredis.RunT(t)
+	p := newPrototypeWithCache(t, "http://127.0.0.1:8010", "redis://"+server.Addr())
+	code, _, v := p.signIn(t)
+	exchange := func() *httptest.ResponseRecorder { return p.exchange(code, v, "app", "secret", appCallback) }
+	id, _ := accessID(t, p, exchange())
+	internal := p.internalRouter()
+	check := func() string {
+		w := checkStatus(internal, "internal-secret", "app", "secret", tokenBody(id))
+		require.Equal(t, 200, w.Code)
+		requireTokenCacheHeaders(t, w)
+		return w.Body.String()
+	}
+	require.JSONEq(t, `{"revoked":false}`, check())
+	require.NotEmpty(t, server.Keys())
+	server.Close()
+	require.Equal(t, 400, exchange().Code)
+	require.JSONEq(t, `{"revoked":true}`, check())
 }
 
 func TestCodeReplayOnlyRevokesItsSignIn(t *testing.T) {

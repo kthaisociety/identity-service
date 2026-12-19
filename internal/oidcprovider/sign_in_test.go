@@ -2,13 +2,14 @@ package oidcprovider
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/google/uuid"
-	"github.com/redis/go-redis/v9"
+	"github.com/kthaisociety/identity-service/internal/database/databasetest"
 	"github.com/stretchr/testify/require"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
@@ -162,10 +163,16 @@ func TestSignInRetentionAndCleanup(t *testing.T) {
 }
 
 func TestStatusCache(t *testing.T) {
-	s := testStore(t)
 	ctx := t.Context()
+	db := databasetest.Open(t)
+	cfg := testStoreConfig(t)
+	cfg.RedisURL = "invalid://user:private-password@cache.example"
+	_, _, err := NewStore(db, cfg)
+	require.EqualError(t, err, "invalid REDIS_URL")
 	server := miniredis.RunT(t)
-	s.cache = redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1, DialTimeout: time.Second})
+	cfg.RedisURL = "redis://" + server.Addr()
+	s, _, err := NewStore(db, cfg)
+	require.NoError(t, err)
 	t.Cleanup(s.Close)
 	active := func(id string) {
 		t.Helper()
@@ -181,24 +188,51 @@ func TestStatusCache(t *testing.T) {
 		active(id)
 		return id, code
 	}
-	replay := func(code string) {
+	replay := func(ctx context.Context, code string) {
 		a, err := s.AuthRequestByCode(ctx, code)
 		require.NoError(t, err)
 		_, _, _, err = s.CreateAccessAndRefreshTokens(ctx, a, "")
 		require.ErrorIs(t, err, oidc.ErrInvalidGrant())
 	}
 	id, code := issue()
-	_, err := s.AccessTokenRevoked(ctx, "other", id)
+	_, err = s.AccessTokenRevoked(ctx, "other", id)
 	require.ErrorIs(t, err, ErrAccessTokenUnknown)
-	replay(code)
+	// Hold a positive fill until after revocation and cancel the exchange
+	// exactly at its commit notification. The marker must win either way.
+	keys := server.Keys()
+	require.Len(t, keys, 1)
+	fill, err := server.Get(keys[0])
+	require.NoError(t, err)
+	server.Del(keys[0])
+	request, cancel := context.WithCancel(ctx)
+	defer cancel()
+	replay(WithReplayHook(request, func(string) { cancel() }), code)
+	require.ErrorIs(t, request.Err(), context.Canceled)
+	require.NoError(t, server.Set(keys[0], fill))
+
+	// A short-lived token caps the TTL. A delayed cache write must also
+	// respect its absolute deadline, even when Redis still has the key.
+	short, _ := issue()
+	key := "identity:access:" + hash("app\x00"+short)
+	server.Del(key)
+	require.NoError(t, db.Exec("UPDATE oidc_access_tokens SET expires_at = now() + interval '5 seconds' WHERE jti = ?", short).Error)
+	active(short)
+	require.Positive(t, server.TTL(key))
+	require.LessOrEqual(t, server.TTL(key), 5*time.Second)
+	expired, err := json.Marshal(cachedAccess{SignInID: uuid.NewString(), Until: time.Now().Add(-time.Second)})
+	require.NoError(t, err)
+	require.NoError(t, server.Set(key, string(expired)))
+
 	stale, duplicate := issue()
 	// Simulate a process losing Redis at commit. A read at second nine
 	// must not extend the earlier positive answer.
 	cache := s.cache
 	s.cache = nil
-	replay(duplicate)
+	replay(ctx, duplicate)
 	s.cache = cache
 	require.NoError(t, s.db.Exec("ALTER TABLE oidc_access_tokens RENAME TO unavailable").Error)
+	_, err = s.AccessTokenRevoked(ctx, "app", short)
+	require.Error(t, err, "an expired cached decision cannot cover an outage")
 	revoked, err := s.AccessTokenRevoked(ctx, "app", id)
 	require.NoError(t, err)
 	require.True(t, revoked)

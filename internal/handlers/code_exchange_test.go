@@ -20,9 +20,21 @@ type markedCode struct{ op.AuthRequest }
 
 type exchangeProbe struct {
 	op.Storage
-	mark   bool
-	failAt string
-	calls  []string
+	mark         bool
+	failAt       string
+	calls        []string
+	onSign       func()
+	jti, refresh string
+}
+
+func (p *prototype) withProbe(t *testing.T, probe *exchangeProbe) *prototype {
+	t.Helper()
+	probe.Storage = p.provider.Storage()
+	provider, err := op.NewProvider(&op.Config{CodeMethodS256: true, GrantTypeRefreshToken: true, CryptoKeyId: "identity-v1"}, probe, op.StaticIssuer(p.issuer), op.WithAllowInsecure())
+	require.NoError(t, err)
+	client := *p
+	client.router = NewPublicRouter(Deps{Provider: provider})
+	return &client
 }
 
 func (s *exchangeProbe) AuthRequestByCode(ctx context.Context, code string) (op.AuthRequest, error) {
@@ -46,13 +58,17 @@ func (s *exchangeProbe) CreateAccessAndRefreshTokens(ctx context.Context, r op.T
 	if _, ok := r.(markedCode); ok {
 		return "", "", time.Time{}, oidc.ErrInvalidGrant()
 	}
-	return s.Storage.CreateAccessAndRefreshTokens(ctx, r, value)
+	id, refresh, exp, err := s.Storage.CreateAccessAndRefreshTokens(ctx, r, value)
+	s.jti, s.refresh = id, refresh
+	return id, refresh, exp, err
 }
 
 func (s *exchangeProbe) SigningKey(ctx context.Context) (op.SigningKey, error) {
 	step := "access signing"
 	if len(s.calls) == 2 {
 		step = "ID signing"
+	} else if s.onSign != nil {
+		s.onSign()
 	}
 	s.calls = append(s.calls, step)
 	if s.failAt == step {
@@ -93,11 +109,8 @@ func TestZitadelExchangeHooks(t *testing.T) {
 			if tc.name == "online" {
 				require.NoError(t, p.db.Exec("UPDATE oidc_auth_requests SET scopes='openid' WHERE NOT code_used").Error)
 			}
-			probe := &exchangeProbe{Storage: p.provider.Storage(), mark: tc.failAt == "", failAt: tc.failAt}
-			provider, err := op.NewProvider(&op.Config{CodeMethodS256: true, GrantTypeRefreshToken: true, CryptoKeyId: "identity-v1"}, probe, op.StaticIssuer(p.issuer), op.WithAllowInsecure())
-			require.NoError(t, err)
-			client := *p
-			client.router = NewPublicRouter(Deps{Provider: provider})
+			probe := &exchangeProbe{mark: tc.failAt == "", failAt: tc.failAt}
+			client := p.withProbe(t, probe)
 			w := client.exchange(code, verifier, tc.id, tc.secret, tc.redirect)
 			require.Equal(t, tc.calls, probe.calls)
 			require.NotContains(t, w.Body.String(), "access_token")
@@ -106,6 +119,9 @@ func TestZitadelExchangeHooks(t *testing.T) {
 			if tc.failAt != "" {
 				require.Equal(t, http.StatusInternalServerError, w.Code)
 				require.JSONEq(t, `{"error":"server_error"}`, w.Body.String())
+				require.NotEmpty(t, probe.refresh)
+				require.Equal(t, 400, p.refresh(probe.refresh, "app", "secret").Code)
+				require.Equal(t, 404, checkStatus(p.internalRouter(), "internal-secret", "app", "secret", tokenBody(probe.jti)).Code)
 			} else {
 				require.GreaterOrEqual(t, w.Code, 400)
 				require.Less(t, w.Code, 500)

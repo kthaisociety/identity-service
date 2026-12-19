@@ -162,6 +162,9 @@ func (s *Store) AuthRequestByCode(ctx context.Context, code string) (op.AuthRequ
 		return &a, nil
 	}
 
+	// Expiry limits first redemption. A consumed code remains evidence of
+	// replay while its sign-in is retained.
+	//
 	// Finalization removes the pending row in the same commit that publishes
 	// the sign-in. Read in this order so a concurrent commit cannot hide both.
 	err := db.First(&a, "code_hash = ? AND code_used", digest).Error

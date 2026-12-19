@@ -31,6 +31,16 @@ func TestValidateRejectsTheSamePortTwice(t *testing.T) {
 	assert.Error(t, c.Validate())
 }
 
+func TestOptionalRedisURL(t *testing.T) {
+	c := validConfig()
+	for _, raw := range []string{"", "redis://localhost:6379", "rediss://cache.example:6379/1"} {
+		c.RedisURL = raw
+		assert.NoError(t, c.Validate())
+	}
+	c.RedisURL = "https://operator:private-password@cache.example"
+	assert.EqualError(t, c.Validate(), "invalid REDIS_URL")
+}
+
 func TestValidateRequiresExactGoogleCallbackOrigin(t *testing.T) {
 	c := validConfig()
 	c.GoogleRedirectURI = "http://evil.example/auth/callback"

@@ -16,8 +16,10 @@ the app's own credentials are both required.
 
 Postgres associates each access ID and optional refresh family with one sign-in. Identity
 stores a code hash and the fields ZITADEL needs to validate an exchange. It publishes the
-sign-in only after signing succeeds. A validated repeat exchange revokes that sign-in's
-access IDs and refresh family together. Ordinary logout and refresh-family revocation
+sign-in only after signing succeeds. The one-minute deadline applies to first redemption.
+An expired unused code has no effect. While the sign-in record is retained, a validated
+repeat exchange revokes that sign-in's access IDs and refresh family together, even
+after the redemption deadline. Ordinary logout and refresh-family revocation
 retain the behavior in [ADR 0009](0009-refresh-token-rotation-and-replay.md).
 
 ## Consequences
@@ -32,3 +34,7 @@ retain the behavior in [ADR 0009](0009-refresh-token-rotation-and-replay.md).
   no token validity.
 - Existing sessions without tracked IDs must sign in again. Rollout requires checking
   that no production client still depends on those sessions.
+- While the existing provider routes remain available, `/userinfo` and `/oauth/introspect`
+  enforce revocation too. The userinfo hook receives the token ID and subject. Only
+  introspection also receives the calling client ID. Audience enforcement at userinfo
+  and the final route split remain separate work.

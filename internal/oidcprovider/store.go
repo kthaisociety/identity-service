@@ -82,11 +82,11 @@ func NewStore(db *gorm.DB, cfg *config.Config) (*Store, [32]byte, error) {
 		clients[c.ID] = client{Client: c, dev: strings.HasPrefix(cfg.Issuer, "http://")}
 	}
 	store := &Store{db: db, clients: clients, key: key}
-	if cfg.RedisURL != "" {
-		options, err := redis.ParseURL(cfg.RedisURL)
-		if err != nil {
-			return nil, cryptoKey, errors.New("invalid REDIS_URL")
-		}
+	options, err := cfg.RedisOptions()
+	if err != nil {
+		return nil, cryptoKey, err
+	}
+	if options != nil {
 		options.MaxRetries = -1
 		options.DialTimeout = 200 * time.Millisecond
 		options.ContextTimeoutEnabled = true
@@ -213,6 +213,7 @@ func (s *Store) userInfo(ctx context.Context, info *oidc.UserInfo, userID string
 		var err error
 		claims, err = s.loadUserClaims(ctx, userID)
 		if err != nil {
+			markTokenStorageFailure(ctx)
 			return err
 		}
 	}
