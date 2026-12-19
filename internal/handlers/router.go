@@ -96,11 +96,7 @@ func NewPublicRouter(d Deps) *gin.Engine {
 		r.POST("/end_session", endSession(d))
 		discovery := func(c *gin.Context) {
 			ctx := op.ContextWithIssuer(c.Request.Context(), d.Provider.IssuerFromRequest(c.Request))
-			metadata := op.CreateDiscoveryConfig(ctx, d.Provider, d.Provider.Storage())
-			// ZITADEL advertises introspection even when neither listener mounts it.
-			metadata.IntrospectionEndpoint = ""
-			metadata.IntrospectionEndpointAuthMethodsSupported = nil
-			metadata.IntrospectionEndpointAuthSigningAlgValuesSupported = nil
+			metadata := oidcprovider.Discovery(ctx, d.Provider, d.Provider.Storage())
 			// HEAD returns the same headers without a body; op.Discover always encodes JSON.
 			if c.Request.Method == http.MethodHead {
 				c.Header("Content-Type", "application/json")

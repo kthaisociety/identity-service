@@ -107,8 +107,11 @@ All from env ([PCR 0001](docs/pcr/0001-config-from-env.md)); see `.env.example`.
 
 ## Sign-in endpoints
 
-Discovery at `/.well-known/openid-configuration` advertises the library's endpoint URLs. The browser
-starts at `/authorize`, visits Google through `/login`, and returns to `/auth/callback`. The provider's
+Discovery at `/.well-known/openid-configuration` advertises the authorization code flow with
+S256 PKCE and query responses, plus refresh tokens. Apps authenticate with `client_secret_basic`
+at the token and revocation endpoints. The advertised scopes are `openid`, `email` and `offline_access`.
+
+The browser starts at `/authorize`, visits Google through `/login`, and returns to `/auth/callback`. The provider's
 `/authorize/callback` sends a one-use code to the app; its backend exchanges that code at `/oauth/token`.
 This prototype rejects `prompt` (including `prompt=none`) and `max_age` until forced reauthentication
 and silent login are implemented. Apps should request `offline_access` and have their backend renew tokens
