@@ -21,17 +21,13 @@ func (s *Store) accessToken(ctx context.Context, jti string) *gorm.DB {
 }
 
 // activeToken verifies that jti belongs to a live, non-revoked access token
-// issued for subject (and client when provided). Because only issued access
-// tokens are recorded in oidc_access_tokens, this also rejects non-access
-// tokens such as ID tokens.
-func (s *Store) activeToken(ctx context.Context, jti, subject, client string) bool {
+// issued for subject. Because only issued access tokens are recorded in
+// oidc_access_tokens, this also rejects non-access tokens such as ID tokens.
+func (s *Store) activeToken(ctx context.Context, jti, subject string) bool {
 	if jti == "" || subject == "" {
 		return false
 	}
 	q := s.accessToken(ctx, jti).Where("g.user_id = ? AND g.revoked_at IS NULL", subject)
-	if client != "" {
-		q = q.Where("g.client_id = ?", client)
-	}
 	var count int64
 	return q.Count(&count).Error == nil && count == 1
 }

@@ -10,18 +10,40 @@ import (
 func TestValidateNamesEveryMissingVariable(t *testing.T) {
 	err := (&Config{PublicPort: "8000", InternalPort: "8001"}).Validate()
 
-	assert.EqualError(t, err, "missing required environment variables: DATABASE_URL, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI, IDENTITY_SERVICE_SECRET, OIDC_CLIENTS_JSON, OIDC_CRYPTO_KEY_BASE64, OIDC_ISSUER, OIDC_SIGNING_KEY_PEM_BASE64")
+	assert.EqualError(t, err, "missing required environment variables: DATABASE_URL, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI, IDENTITY_SERVICE_SECRET, OIDC_CLIENTS_JSON, OIDC_CRYPTO_KEY_BASE64, OIDC_INTERNAL_ORIGIN, OIDC_ISSUER, OIDC_SIGNING_KEY_PEM_BASE64")
 }
 
 func validConfig() *Config {
 	return &Config{
 		DatabaseURL: "postgres://x", ServiceSecret: "s", PublicPort: "8000", InternalPort: "8001",
-		Issuer: "http://127.0.0.1:8010", GoogleClientID: "google", GoogleClientSecret: "secret",
+		InternalOrigin: "http://127.0.0.1:8011",
+		Issuer:         "http://127.0.0.1:8010", GoogleClientID: "google", GoogleClientSecret: "secret",
 		GoogleRedirectURI:   "http://127.0.0.1:8010/auth/callback",
 		SigningKeyPEMBase64: base64.StdEncoding.EncodeToString([]byte("key")),
 		CryptoKeyBase64:     base64.StdEncoding.EncodeToString(make([]byte, 32)),
 		ClientsJSON:         `[{"id":"app","secret":"secret","redirect_uris":["http://127.0.0.1:8012/callback"]}]`,
 	}
+}
+
+func TestInternalOrigin(t *testing.T) {
+	c := validConfig()
+	for _, origin := range []string{
+		"", c.Issuer, "http://identity.internal", "https://user:secret@identity.internal",
+		"https://identity.internal/path", "https://identity.internal?", "https://identity.internal#",
+		"https://identity.internal:", "https://identity.internal:65536",
+	} {
+		c.InternalOrigin = origin
+		assert.ErrorContains(t, c.Validate(), "OIDC_INTERNAL_ORIGIN")
+	}
+	c.Issuer = "https://identity.example"
+	c.GoogleRedirectURI = c.Issuer + "/auth/callback"
+	c.InternalOrigin = "https://IDENTITY.example:443"
+	assert.ErrorContains(t, c.Validate(), "OIDC_INTERNAL_ORIGIN")
+	c.InternalOrigin = "http://localhost:8011"
+	assert.ErrorContains(t, c.Validate(), "OIDC_INTERNAL_ORIGIN")
+	t.Setenv("OIDC_INTERNAL_ORIGIN", "https://identity.internal")
+	c.InternalOrigin = Load().InternalOrigin
+	assert.NoError(t, c.Validate())
 }
 
 func TestValidateRejectsTheSamePortTwice(t *testing.T) {

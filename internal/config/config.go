@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/redis/go-redis/v9"
@@ -42,6 +43,7 @@ type Config struct {
 	// ServiceSecret is the shared secret callers of the internal API send as X-Service-Secret.
 	ServiceSecret       string
 	Issuer              string
+	InternalOrigin      string
 	GoogleClientID      string
 	GoogleClientSecret  string
 	GoogleRedirectURI   string
@@ -63,6 +65,7 @@ func Load() *Config {
 		RedisURL:            getEnv("REDIS_URL", ""),
 		ServiceSecret:       getEnv("IDENTITY_SERVICE_SECRET", ""),
 		Issuer:              getEnv("OIDC_ISSUER", ""),
+		InternalOrigin:      getEnv("OIDC_INTERNAL_ORIGIN", ""),
 		GoogleClientID:      getEnv("GOOGLE_CLIENT_ID", ""),
 		GoogleClientSecret:  getEnv("GOOGLE_CLIENT_SECRET", ""),
 		GoogleRedirectURI:   getEnv("GOOGLE_REDIRECT_URI", ""),
@@ -84,6 +87,26 @@ func (c *Config) RedisOptions() (*redis.Options, error) {
 	return options, nil
 }
 
+// Discovery publishes both origins verbatim. Reject credentials, paths,
+// query strings and fragments, including empty delimiters.
+func oidcOrigin(raw string) (*url.URL, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || raw != u.Scheme+"://"+u.Host {
+		return nil, false
+	}
+	if strings.HasSuffix(u.Host, ":") {
+		return nil, false
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 || port != strconv.FormatUint(n, 10) {
+			return nil, false
+		}
+	}
+	local := u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"
+	return u, u.Scheme == "https" || (u.Scheme == "http" && local)
+}
+
 // Validate checks configuration before startup and names all missing settings at once.
 func (c *Config) Validate() error {
 	var missing []string
@@ -91,6 +114,7 @@ func (c *Config) Validate() error {
 		"DATABASE_URL":                c.DatabaseURL,
 		"IDENTITY_SERVICE_SECRET":     c.ServiceSecret,
 		"OIDC_ISSUER":                 c.Issuer,
+		"OIDC_INTERNAL_ORIGIN":        c.InternalOrigin,
 		"GOOGLE_CLIENT_ID":            c.GoogleClientID,
 		"GOOGLE_CLIENT_SECRET":        c.GoogleClientSecret,
 		"GOOGLE_REDIRECT_URI":         c.GoogleRedirectURI,
@@ -112,14 +136,20 @@ func (c *Config) Validate() error {
 	if _, err := c.RedisOptions(); err != nil {
 		return err
 	}
-	issuer, err := url.Parse(c.Issuer)
-	// url.Parse normalizes the scheme, but the raw issuer is published in
-	// discovery and JWTs. Require its configured spelling to match.
-	if err != nil || issuer.Host == "" || issuer.User != nil ||
-		!strings.HasPrefix(c.Issuer, issuer.Scheme+"://") ||
-		(issuer.Scheme != "https" && !(issuer.Scheme == "http" && (issuer.Hostname() == "localhost" || issuer.Hostname() == "127.0.0.1"))) ||
-		issuer.RawQuery != "" || issuer.Fragment != "" || issuer.Path != "" {
+	issuer, ok := oidcOrigin(c.Issuer)
+	if !ok {
 		return fmt.Errorf("OIDC_ISSUER must be an HTTPS origin (HTTP is allowed only on localhost)")
+	}
+	internal, ok := oidcOrigin(c.InternalOrigin)
+	if !ok || (issuer.Scheme == "https" && internal.Scheme != "https") {
+		return fmt.Errorf("OIDC_INTERNAL_ORIGIN must be a separate HTTPS origin (HTTP only for local development)")
+	}
+	defaultPort := ":443"
+	if issuer.Scheme == "http" {
+		defaultPort = ":80"
+	}
+	if strings.EqualFold(strings.TrimSuffix(c.Issuer, defaultPort), strings.TrimSuffix(c.InternalOrigin, defaultPort)) {
+		return fmt.Errorf("OIDC_INTERNAL_ORIGIN must differ from OIDC_ISSUER")
 	}
 	redirect, err := url.Parse(c.GoogleRedirectURI)
 	if err != nil || redirect.User != nil || redirect.Scheme != issuer.Scheme || redirect.Host != issuer.Host ||

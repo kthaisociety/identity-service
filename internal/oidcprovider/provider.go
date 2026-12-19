@@ -10,7 +10,14 @@ import (
 // New wires ZITADEL's OIDC endpoints to our Store. Its HTTP handler is passed
 // to Gin, while our /login and /auth/callback handlers perform Google sign-in.
 func New(store *Store, key [32]byte, cfg *config.Config) (*op.Provider, error) {
-	options := []op.Option{}
+	// ZITADEL normally builds discovery URLs from the public issuer. Gin serves
+	// these routes only on the internal listener, so advertise their internal
+	// URLs while keeping the route paths and public issuer unchanged (ADR 0011).
+	options := []op.Option{
+		op.WithCustomTokenEndpoint(op.NewEndpointWithURL("/oauth/token", cfg.InternalOrigin+"/oauth/token")),
+		op.WithCustomRevocationEndpoint(op.NewEndpointWithURL("/revoke", cfg.InternalOrigin+"/revoke")),
+		op.WithCustomUserinfoEndpoint(op.NewEndpointWithURL("/userinfo", cfg.InternalOrigin+"/userinfo")),
+	}
 	if strings.HasPrefix(cfg.Issuer, "http://") {
 		options = append(options, op.WithAllowInsecure())
 	}

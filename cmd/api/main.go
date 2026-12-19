@@ -80,9 +80,9 @@ func main() {
 
 	// Two listeners (docs/adr/0003): public sign-in and the internal API.
 	servers := []*http.Server{
-		// The public router handles browser sign-in and OIDC endpoints.
+		// Browser sign-in, discovery and public keys.
 		newServer("public", net.JoinHostPort(cfg.Host, cfg.PublicPort), handlers.NewPublicRouter(deps)),
-		// Internal route is intended for backend services (/v1/*) protected by the secret header.
+		// Backend OIDC endpoints and the secret-protected /v1 API.
 		newServer("internal", net.JoinHostPort(cfg.Host, cfg.InternalPort), handlers.NewInternalRouter(deps)),
 	}
 

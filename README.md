@@ -43,10 +43,18 @@ Emails, the onboarding pages and Mattermost stay in onboarding-service.
 
 | Listener | Port in the image | Reachable from | |
 |---|---|---|---|
-| Public | 8000 (`PUBLIC_PORT`) | the internet | OIDC and sign-in; `GET /health` |
-| Internal | 8001 (`INTERNAL_PORT`) | the internal network only | `GET /health`; `/v1/…` needs `X-Service-Secret` |
+| Public | 8000 (`PUBLIC_PORT`) | the internet | Browser sign-in and logout, discovery, `/keys`, `/health` |
+| Internal | 8001 (`INTERNAL_PORT`) | the internal network only | `/oauth/token`, `/revoke`, `/userinfo`, `/health` and `/v1/…` |
 
-Why two: [ADR 0003](docs/adr/0003-two-listeners.md).
+[ADR 0011](docs/adr/0011-oidc-route-split.md) applies [ADR 0003](docs/adr/0003-two-listeners.md)
+to OIDC. App backends fetch discovery from the public issuer and use the exact endpoint URLs
+it returns. Only `/v1/…` needs `X-Service-Secret`. The internal OIDC routes keep their normal
+client or bearer authentication. Neither listener serves `/oauth/introspect`.
+
+Before rollout, set `OIDC_INTERNAL_ORIGIN` in the deployment and route it privately to
+`INTERNAL_PORT` with TLS. Its name appears in public discovery. Restrict access at the network
+boundary and verify that each app backend can resolve it and trust its certificate. Refresh any
+cached discovery documents and update clients that build URLs from the issuer.
 
 ## Running locally
 
@@ -83,9 +91,10 @@ All from env ([PCR 0001](docs/pcr/0001-config-from-env.md)); see `.env.example`.
 |---|---|---|
 | `DATABASE_URL` | yes | Postgres connection string |
 | `REDIS_URL` | yes | optional private Redis connection URL for access-token status. Leave empty to use Postgres directly. |
-| `IDENTITY_SERVICE_SECRET` | yes | shared with every caller of the internal API |
+| `IDENTITY_SERVICE_SECRET` | yes | shared with callers of the `/v1` API |
 | `HOST`, `PUBLIC_PORT`, `INTERNAL_PORT` | no | default all interfaces, `8000`, `8001` |
 | `OIDC_ISSUER` | no | public HTTPS origin, or localhost HTTP for development |
+| `OIDC_INTERNAL_ORIGIN` | no | distinct private HTTPS origin for app backends, without a trailing slash. Local example `http://127.0.0.1:8011` |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | yes | Google OAuth client held only by identity |
 | `GOOGLE_REDIRECT_URI` | no | the issuer plus `/auth/callback` |
 | `OIDC_SIGNING_KEY_PEM_BASE64`, `OIDC_CRYPTO_KEY_BASE64` | yes | stable signing and encryption keys |
@@ -147,11 +156,10 @@ This checks revocation for the authenticated app. It cannot verify a JWT.
 Coalesce simultaneous checks for the same session. Reads never extend a cached decision.
 An explicit revocation always wins. Apps must still clear their own session on logout.
 
-Identity also checks tracked access IDs at `/userinfo` and `/oauth/introspect`, rejecting
-revoked tokens and non-access tokens such as ID tokens. `/userinfo` returns 403 when the
-provider's storage hook rejects an untracked or revoked token or cannot load the required data.
-Introspection limits results to the authenticated client.
-Apps must never use `/userinfo` to authenticate API requests; verify access JWTs locally
+Identity also checks tracked access IDs at `/userinfo`, rejecting revoked tokens and
+non-access tokens such as ID tokens. `/userinfo` returns 403 when the provider's storage
+hook rejects an untracked or revoked token or cannot load the required data.
+Apps must never use `/userinfo` to authenticate API requests. Verify access JWTs locally
 (including `aud`) and use the internal status endpoint for app session decisions.
 
 ### Operating the status endpoint
