@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -43,6 +44,16 @@ func TestOIDCCORS(t *testing.T) {
 		}
 		w := request(p.router, path, "OPTIONS", "POST")
 		assert.Empty(t, w.Header().Get("Access-Control-Allow-Origin"), path)
+
+		// A browser may read metadata, but cannot send an Authorization header.
+		r := httptest.NewRequest(http.MethodOptions, path, nil)
+		r.Header.Set("Origin", "https://unrelated.example")
+		r.Header.Set("Access-Control-Request-Method", "GET")
+		r.Header.Set("Access-Control-Request-Headers", "authorization")
+		w = httptest.NewRecorder()
+		p.router.ServeHTTP(w, r)
+		assert.Empty(t, w.Header().Get("Access-Control-Allow-Origin"), path)
+		assert.Empty(t, w.Header().Get("Access-Control-Allow-Headers"), path)
 	}
 
 	for _, tc := range []struct {
@@ -50,6 +61,7 @@ func TestOIDCCORS(t *testing.T) {
 		path, method string
 	}{
 		{p.router, "/authorize", "GET"},
+		{p.router, "/authorize/callback", "GET"},
 		{p.router, "/end_session", "GET"},
 		{p.internal, "/oauth/token", "POST"},
 		{p.internal, "/revoke", "POST"},
@@ -61,6 +73,20 @@ func TestOIDCCORS(t *testing.T) {
 		w = request(tc.router, tc.path, "OPTIONS", tc.method)
 		assert.Empty(t, w.Header().Get("Access-Control-Allow-Origin"), tc.path)
 	}
+
+	// Exercise the provider callback past the browser binding check, too.
+	state, binding, _ := p.beginGoogle(t)
+	callback := p.request("GET", "/auth/callback?state="+url.QueryEscape(state)+"&code=valid", nil, binding, "", "")
+	require.Equal(t, http.StatusFound, callback.Code)
+	r := httptest.NewRequest(http.MethodGet, pathFromLocation(t, callback), nil)
+	require.Equal(t, "/authorize/callback", r.URL.Path)
+	r.AddCookie(binding)
+	r.Header.Set("Origin", "https://unrelated.example")
+	w := httptest.NewRecorder()
+	p.router.ServeHTTP(w, r)
+	require.Equal(t, http.StatusFound, w.Code)
+	assert.Empty(t, w.Header().Get("Access-Control-Allow-Origin"))
+	assert.Empty(t, w.Header().Get("Access-Control-Allow-Credentials"))
 }
 
 func captureSafeLogs(t *testing.T) *bytes.Buffer {
