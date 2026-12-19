@@ -49,7 +49,7 @@ Why two: [ADR 0003](docs/adr/0003-two-listeners.md).
 
 ## Running locally
 
-Needs Go 1.27, Docker, a Google OAuth client, and a registered Google callback URL of
+Needs Go 1.27.5, Docker, a Google OAuth client, and a registered Google callback URL of
 `http://127.0.0.1:8010/auth/callback` for local browser sign-in.
 
 ```sh
@@ -66,7 +66,9 @@ its PEM bytes for `OIDC_SIGNING_KEY_PEM_BASE64`. Generate 32 random bytes and ba
 at port 8012, which needs a running app or callback receiver to see the browser return. The automated
 HTTP flow test uses a fake Google provider and callback, so it needs no Google credentials.
 
-Tests: `make test` (`go vet ./...` and `go test -race ./...`; database tests need `docker compose up -d`).
+Run `make test` for vet, race tests and `govulncheck`. Database tests need `docker compose up -d`.
+The scanner uses the Go vulnerability database and fails CI on reachable vulnerabilities.
+Both CI workflows read the Go version from `go.mod`. Update the Dockerfile builder tag with it.
 On Windows PowerShell, set `$env:TEST_DATABASE_URL='postgres://identity:identity@127.0.0.1:5437/identity?sslmode=disable'`
 and run `go vet ./...` and `go test ./...`. The race check needs CGO and a C compiler, which the
 CI Linux runner provides. Tests never call real Google APIs.
