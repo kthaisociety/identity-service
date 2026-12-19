@@ -298,6 +298,9 @@ func TestDiscoveryCapabilities(t *testing.T) {
 		"token_endpoint_auth_methods_supported":      `["client_secret_basic"]`,
 		"revocation_endpoint_auth_methods_supported": `["client_secret_basic"]`,
 		"code_challenge_methods_supported":           `["S256"]`,
+		"id_token_signing_alg_values_supported":      `["RS256"]`,
+		"subject_types_supported":                    `["public"]`,
+		"request_uri_parameter_supported":            `false`,
 		"scopes_supported":                           `["openid","email","offline_access"]`,
 	} {
 		require.JSONEq(t, expected, string(metadata[key]), key)
@@ -307,7 +310,7 @@ func TestDiscoveryCapabilities(t *testing.T) {
 	require.NotContains(t, metadata, "token_endpoint_auth_signing_alg_values_supported")
 	var claims []string
 	require.NoError(t, json.Unmarshal(metadata["claims_supported"], &claims))
-	require.Subset(t, claims, []string{"sub", "client_id", "email", "email_verified", "roles"})
+	require.Subset(t, claims, []string{"sub", "client_id", "c_hash", "email", "email_verified", "roles"})
 	require.NotContains(t, claims, "phone_number")
 	require.NotContains(t, claims, "name")
 }

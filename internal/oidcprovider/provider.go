@@ -33,7 +33,7 @@ func New(store *Store, key [32]byte, cfg *config.Config) (*op.Provider, error) {
 		GrantTypeRefreshToken:    true,
 		SupportedScopes:          []string{oidc.ScopeOpenID, oidc.ScopeEmail, oidc.ScopeOfflineAccess},
 		SupportedClaims: []string{
-			"iss", "sub", "aud", "exp", "iat", "auth_time", "nonce", "amr", "azp", "at_hash",
+			"iss", "sub", "aud", "exp", "iat", "auth_time", "nonce", "amr", "azp", "at_hash", "c_hash",
 			"client_id", "email", "email_verified", "roles",
 		},
 	}, store, op.StaticIssuer(cfg.Issuer), options...)
