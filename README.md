@@ -124,8 +124,11 @@ identity session ends that user's identity sessions and the requesting app's ref
 session has already expired, identity clears its browser cookies and redirects back without deleting records.
 Requests from unrelated sites, or without `Sec-Fetch-Site`, are rejected. For browser logout, hosted apps
 follow [app delivery](https://github.com/kthaisociety/infrastructure/blob/main/docs/app-delivery.md) and use
-HTTPS on `kthais.com` or a subdomain such as `lucid-staging.kthais.com`. The loopback `smoke-test`
-client cannot test logout against staging identity; use `lucid-staging` for that test. See
+HTTPS on `kthais.com` or a subdomain such as `lucid-staging.kthais.com`. Because `/oauth/token`,
+`/revoke` and `/userinfo` are served only on the internal listener (and browser logout requires
+same-site HTTPS on `kthais.com`), the loopback `smoke-test` client outside the private network
+cannot complete token exchange, refresh, revocation, userinfo or logout against staging identity;
+use a hosted app on the private network such as `lucid-staging` for end-to-end staging tests. See
 [`PROPOSAL.md`](PROPOSAL.md) for the rollout and landingpage cookie plan.
 
 Failed sign-ins and recovered panics log a fixed category, listener, route pattern and status for staging

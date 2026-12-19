@@ -94,16 +94,23 @@ func NewPublicRouter(d Deps) *gin.Engine {
 		r.GET("/end_session", endSession(d))
 		r.POST("/end_session", endSession(d))
 		r.Any("/keys", gin.WrapH(d.Provider))
-		r.GET("/.well-known/openid-configuration", func(c *gin.Context) {
-			ctx := op.ContextWithIssuer(c.Request.Context(), d.Issuer)
+		discovery := func(c *gin.Context) {
+			ctx := op.ContextWithIssuer(c.Request.Context(), d.Provider.IssuerFromRequest(c.Request))
 			metadata := op.CreateDiscoveryConfig(ctx, d.Provider, d.Provider.Storage())
 			// ZITADEL advertises introspection even when neither listener mounts it.
 			metadata.IntrospectionEndpoint = ""
 			metadata.IntrospectionEndpointAuthMethodsSupported = nil
 			metadata.IntrospectionEndpointAuthSigningAlgValuesSupported = nil
 			c.Header("Access-Control-Allow-Origin", "*")
+			if c.Request.Method == http.MethodHead {
+				c.Header("Content-Type", "application/json")
+				c.Status(http.StatusOK)
+				return
+			}
 			op.Discover(c.Writer, metadata)
-		})
+		}
+		r.GET("/.well-known/openid-configuration", discovery)
+		r.HEAD("/.well-known/openid-configuration", discovery)
 		r.GET("/signed-out", func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	}
 

@@ -259,6 +259,32 @@ func TestOIDCListenerIsolation(t *testing.T) {
 	}
 }
 
+func TestOIDCHTTPSDiscoveryAndHead(t *testing.T) {
+	p := newPrototypeWithIssuer(t, "https://identity.example")
+	// Discovery must obtain the issuer from the provider even when Deps.Issuer is omitted.
+	router := NewPublicRouter(Deps{Provider: p.provider})
+
+	head := httptest.NewRecorder()
+	router.ServeHTTP(head, httptest.NewRequest(http.MethodHead, "/.well-known/openid-configuration", nil))
+	require.Equal(t, http.StatusOK, head.Code)
+	require.Equal(t, "application/json", head.Header().Get("Content-Type"))
+	require.Empty(t, head.Body.String())
+
+	get := httptest.NewRecorder()
+	router.ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/.well-known/openid-configuration", nil))
+	require.Equal(t, http.StatusOK, get.Code)
+	var metadata oidc.DiscoveryConfiguration
+	require.NoError(t, json.Unmarshal(get.Body.Bytes(), &metadata))
+	require.Equal(t, "https://identity.example", metadata.Issuer)
+	require.Equal(t, "https://identity.example/authorize", metadata.AuthorizationEndpoint)
+	require.Equal(t, internalOrigin+"/oauth/token", metadata.TokenEndpoint)
+	require.Equal(t, internalOrigin+"/userinfo", metadata.UserinfoEndpoint)
+	require.Equal(t, internalOrigin+"/revoke", metadata.RevocationEndpoint)
+	require.Equal(t, "https://identity.example/keys", metadata.JwksURI)
+	require.Equal(t, "https://identity.example/end_session", metadata.EndSessionEndpoint)
+	require.NotContains(t, get.Body.String(), "introspection_endpoint")
+}
+
 func TestOIDCFlowAndRefresh(t *testing.T) {
 	p := newPrototype(t)
 	discovery := p.request(http.MethodGet, "/.well-known/openid-configuration", nil, nil, "", "")

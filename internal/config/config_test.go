@@ -28,17 +28,39 @@ func validConfig() *Config {
 func TestInternalOrigin(t *testing.T) {
 	c := validConfig()
 	for _, origin := range []string{
-		"", c.Issuer, "http://identity.internal", "https://user:secret@identity.internal",
+		"", c.Issuer, "http://127.0.0.1:8011/", "http://identity.internal",
+		"https://user:secret@identity.internal", "https://identity.internal/",
 		"https://identity.internal/path", "https://identity.internal?", "https://identity.internal#",
 		"https://identity.internal:", "https://identity.internal:65536",
 	} {
 		c.InternalOrigin = origin
 		assert.ErrorContains(t, c.Validate(), "OIDC_INTERNAL_ORIGIN")
 	}
+
+	c.Issuer = "http://localhost"
+	c.GoogleRedirectURI = c.Issuer + "/auth/callback"
+	c.InternalOrigin = "http://localhost:80"
+	assert.ErrorContains(t, c.Validate(), "OIDC_INTERNAL_ORIGIN")
+	c.Issuer = "http://127.0.0.1:80"
+	c.GoogleRedirectURI = c.Issuer + "/auth/callback"
+	c.InternalOrigin = "http://127.0.0.1"
+	assert.ErrorContains(t, c.Validate(), "OIDC_INTERNAL_ORIGIN")
+
+	c.Issuer = "https://identity.example/"
+	c.GoogleRedirectURI = "https://identity.example/auth/callback"
+	c.InternalOrigin = "https://identity.internal"
+	assert.ErrorContains(t, c.Validate(), "OIDC_ISSUER")
+
 	c.Issuer = "https://identity.example"
 	c.GoogleRedirectURI = c.Issuer + "/auth/callback"
 	c.InternalOrigin = "https://IDENTITY.example:443"
 	assert.ErrorContains(t, c.Validate(), "OIDC_INTERNAL_ORIGIN")
+	c.Issuer = "https://identity.example:443"
+	c.GoogleRedirectURI = c.Issuer + "/auth/callback"
+	c.InternalOrigin = "https://identity.example"
+	assert.ErrorContains(t, c.Validate(), "OIDC_INTERNAL_ORIGIN")
+	c.Issuer = "https://identity.example"
+	c.GoogleRedirectURI = c.Issuer + "/auth/callback"
 	c.InternalOrigin = "http://localhost:8011"
 	assert.ErrorContains(t, c.Validate(), "OIDC_INTERNAL_ORIGIN")
 	t.Setenv("OIDC_INTERNAL_ORIGIN", "https://identity.internal")
