@@ -49,7 +49,7 @@ Why two: [ADR 0003](docs/adr/0003-two-listeners.md).
 
 ## Running locally
 
-Needs Go 1.27, Docker, a Google OAuth client, and a registered Google callback URL of
+Needs Go 1.27.5, Docker, a Google OAuth client, and a registered Google callback URL of
 `http://127.0.0.1:8010/auth/callback` for local browser sign-in.
 
 ```sh
@@ -66,10 +66,21 @@ its PEM bytes for `OIDC_SIGNING_KEY_PEM_BASE64`. Generate 32 random bytes and ba
 at port 8012, which needs a running app or callback receiver to see the browser return. The automated
 HTTP flow test uses a fake Google provider and callback, so it needs no Google credentials.
 
-Tests: `make test` (`go vet ./...` and `go test -race ./...`; database tests need `docker compose up -d`).
-On Windows PowerShell, set `$env:TEST_DATABASE_URL='postgres://identity:identity@127.0.0.1:5437/identity?sslmode=disable'`
-and run `go vet ./...` and `go test ./...`. The race check needs CGO and a C compiler, which the
-CI Linux runner provides. Tests never call real Google APIs.
+Run `make test` for vet, race tests and `govulncheck`. Database tests need `docker compose up -d`.
+The scanner needs network access to the Go vulnerability database and fails CI on reachable
+vulnerabilities. The `pr.yml` and `build.yml` workflows read the Go version from `go.mod`.
+Update the Dockerfile builder tag with it.
+
+On Windows PowerShell without Make, run these commands from the repository root.
+Use `go test -race ./...` when CGO and a C compiler are available, as on the Linux CI runner.
+Tests never call real Google APIs.
+
+```powershell
+$env:TEST_DATABASE_URL='postgres://identity:identity@127.0.0.1:5437/identity?sslmode=disable'
+go vet ./...
+go test ./...
+& "$(go env GOROOT)\bin\go.exe" run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+```
 
 The schema is SQL files in `internal/database/migrations/`, applied by the server at startup
 ([PCR 0005](docs/pcr/0005-sql-migrations.md)).
