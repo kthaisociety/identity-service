@@ -207,6 +207,8 @@ func providerFailureCategory(route string) string {
 		return "authorization_callback_failed"
 	case "/oauth/token":
 		return "token_exchange_failed"
+	case "/v1/access-tokens/revocation":
+		return "access_status_failed"
 	default:
 		return ""
 	}
@@ -386,7 +388,7 @@ func clearLogoutCookies(c *gin.Context, d Deps) {
 }
 
 // NewInternalRouter serves other KTHAIS services on the internal network only.
-// /v1 requires the service secret but has no business routes in this prototype.
+// All /v1 responses are private, including authentication errors.
 func NewInternalRouter(d Deps) *gin.Engine {
 	r := gin.New()
 	r.Use(failureLogging("internal"), safeRecovery())
@@ -394,10 +396,8 @@ func NewInternalRouter(d Deps) *gin.Engine {
 	r.GET("/health", health(d.PingDB))
 
 	// Every route attached to v1 is protected by the requireServiceSecret middleware.
-	v1 := r.Group("/v1", requireServiceSecret(d.ServiceSecret))
-	_ = v1 // user and role management goes here
-
-	// What will live under v1 later: Internal APIs called only by other microservices (e.g. fetching private user data, changing roles, or creating Google Workspace accounts).
+	v1 := r.Group("/v1", tokenCacheHeaders, requireServiceSecret(d.ServiceSecret))
+	v1.POST("/access-tokens/revocation", accessTokenStatus(d.AuthStore))
 
 	return r
 }

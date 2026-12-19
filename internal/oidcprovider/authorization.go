@@ -145,27 +145,38 @@ func (s *Store) AuthRequestByID(ctx context.Context, id string) (op.AuthRequest,
 	return &a, err
 }
 
-// AuthRequestByCode implements the /oauth/token code lookup. It atomically marks
-// a valid, unexpired code as used before ZITADEL performs the remaining checks.
+// AuthRequestByCode claims an unused code before validation. Subsequent
+// lookups carry the same client, redirect and PKCE checks to ZITADEL. Only
+// the token hooks may act on a replay, after those checks have passed.
 func (s *Store) AuthRequestByCode(ctx context.Context, code string) (op.AuthRequest, error) {
-	// Consuming on lookup makes concurrent exchanges unable to redeem the same code.
+	db := s.db.WithContext(ctx)
+	digest := hash(code)
 	var a authRequest
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var candidate authRequest
-		if err := tx.Where("code_hash = ? AND code_used = false AND code_expires_at > ?", hash(code), time.Now().UTC()).First(&candidate).Error; err != nil {
-			return err
-		}
-		result := tx.Model(&authRequest{}).Where("id = ? AND code_used = false", candidate.ID).Update("code_used", true)
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected != 1 {
-			return errors.New("code already used")
-		}
-		a = candidate
-		return nil
-	})
-	return &a, err
+	result := db.Raw(`UPDATE oidc_auth_requests SET code_used = true
+		WHERE code_hash = ? AND NOT code_used AND code_expires_at > clock_timestamp()
+		RETURNING *`, digest).Scan(&a)
+	if result.Error != nil {
+		return nil, tokenStorageError(ctx)
+	}
+	if result.RowsAffected == 1 {
+		return &a, nil
+	}
+
+	// Finalization removes the pending row in the same commit that publishes
+	// the sign-in. Read in this order so a concurrent commit cannot hide both.
+	err := db.First(&a, "code_hash = ? AND code_used", digest).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		err = db.Table("oidc_sign_ins").Select(`request_id AS id, code_hash, client_id, redirect_uri,
+			code_challenge, code_challenge_method, scopes, response_type, user_id, auth_time`).
+			Where("code_hash = ? AND state = 'issued' AND retain_until > now()", digest).Take(&a).Error
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, oidc.ErrInvalidGrant()
+	}
+	if err != nil {
+		return nil, tokenStorageError(ctx)
+	}
+	return replayRequest{&a}, nil
 }
 
 // SaveAuthCode is called by ZITADEL at /authorize/callback after login. It
@@ -189,12 +200,6 @@ func (s *Store) SaveAuthCode(ctx context.Context, id, code string) error {
 		notify()
 	}
 	return nil
-}
-
-// DeleteAuthRequest removes the row after ZITADEL successfully creates tokens
-// from the app's authorization code.
-func (s *Store) DeleteAuthRequest(ctx context.Context, id string) error {
-	return s.db.WithContext(ctx).Delete(&authRequest{}, "id = ?", id).Error
 }
 
 // BeginGoogle is our /login step when there is no identity session. It saves

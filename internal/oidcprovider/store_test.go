@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/kthaisociety/identity-service/internal/config"
 	"github.com/kthaisociety/identity-service/internal/database/databasetest"
 	"github.com/stretchr/testify/require"
@@ -72,12 +73,17 @@ func TestAuthorizationCodeIsSingleUse(t *testing.T) {
 		ResponseType: oidc.ResponseTypeCode, Scopes: []string{"openid"},
 	}, "")
 	require.NoError(t, err)
-	require.NoError(t, s.CompleteSessionLogin(ctx, a.GetID(), "00000000-0000-0000-0000-000000000001", time.Now().UTC()))
+	id, err := s.FindOrCreateGoogleUser(ctx, "google-1", "person@example.com")
+	require.NoError(t, err)
+	require.NoError(t, s.CompleteSessionLogin(ctx, a.GetID(), id, time.Now().UTC()))
 	require.NoError(t, s.SaveAuthCode(ctx, a.GetID(), "code"))
 	results := make(chan error, 2)
 	for range 2 {
 		go func() {
-			_, exchangeErr := s.AuthRequestByCode(ctx, "code")
+			request, exchangeErr := s.AuthRequestByCode(ctx, "code")
+			if exchangeErr == nil {
+				_, _, exchangeErr = s.CreateAccessToken(ctx, request)
+			}
 			results <- exchangeErr
 		}()
 	}
@@ -88,8 +94,7 @@ func TestAuthorizationCodeIsSingleUse(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, successes, "only one concurrent exchange may consume a code")
-	_, err = s.AuthRequestByCode(ctx, "code")
-	require.Error(t, err)
+	require.ErrorIs(t, s.DeleteAuthRequest(ctx, a.GetID()), oidc.ErrInvalidGrant())
 }
 
 func TestRefreshTokenRotatesAndSessionEnds(t *testing.T) {
@@ -97,10 +102,7 @@ func TestRefreshTokenRotatesAndSessionEnds(t *testing.T) {
 	ctx := context.Background()
 	id, err := s.FindOrCreateGoogleUser(ctx, "google-1", "person@example.com")
 	require.NoError(t, err)
-	signedInAt := time.Now().UTC()
-	request := &authRequest{ClientID: "app", UserID: id, Scopes: "openid offline_access", AuthTime: &signedInAt}
-	_, first, _, err := s.CreateAccessAndRefreshTokens(ctx, request, "")
-	require.NoError(t, err)
+	first := newRefreshChain(t, s, id)
 	r, err := s.TokenRequestByRefreshToken(ctx, first)
 	require.NoError(t, err)
 	_, second, _, err := s.CreateAccessAndRefreshTokens(ctx, r, first)
@@ -133,9 +135,7 @@ func TestNarrowedRefreshKeepsOriginalScopesOnReplacement(t *testing.T) {
 	require.NoError(t, err)
 	authTime := time.Now().UTC()
 	original := []string{"openid", "email", "offline_access"}
-	_, first, _, err := s.CreateAccessAndRefreshTokens(ctx,
-		&authRequest{ClientID: "app", UserID: userID, Scopes: "openid email offline_access", AuthTime: &authTime}, "")
-	require.NoError(t, err)
+	first := issueRefresh(t, s, userID, "openid email offline_access", authTime)
 
 	request, err := s.TokenRequestByRefreshToken(ctx, first)
 	require.NoError(t, err)
@@ -155,7 +155,7 @@ func TestRefreshClaimsAreLoadedBeforeRotation(t *testing.T) {
 	userID, err := s.FindOrCreateGoogleUser(ctx, "google-1", "person@example.com")
 	require.NoError(t, err)
 	first := newRefreshChain(t, s, userID)
-	ctx, state := TrackRefreshRequest(ctx)
+	ctx, state := TrackTokenRequest(ctx)
 	request, err := s.TokenRequestByRefreshToken(ctx, first)
 	require.NoError(t, err)
 	require.False(t, state.StorageFailed())
@@ -180,10 +180,17 @@ func TestRefreshClaimsAreLoadedBeforeRotation(t *testing.T) {
 
 func newRefreshChain(t *testing.T, s *Store, userID string) string {
 	t.Helper()
-	authTime := time.Now().UTC()
-	_, value, _, err := s.CreateAccessAndRefreshTokens(context.Background(),
-		&authRequest{ClientID: "app", UserID: userID, Scopes: "openid offline_access", AuthTime: &authTime}, "")
+	return issueRefresh(t, s, userID, "openid offline_access", time.Now().UTC())
+}
+
+func issueRefresh(t *testing.T, s *Store, userID, scopes string, authTime time.Time) string {
+	t.Helper()
+	digest := hash(uuid.NewString())
+	a := &authRequest{ID: uuid.NewString(), ClientID: "app", UserID: userID, Scopes: scopes, AuthTime: &authTime, CodeHash: &digest, CodeUsed: true}
+	require.NoError(t, s.db.Create(a).Error)
+	_, value, _, err := s.CreateAccessAndRefreshTokens(t.Context(), a, "")
 	require.NoError(t, err)
+	require.NoError(t, s.DeleteAuthRequest(t.Context(), a.ID))
 	return value
 }
 
@@ -330,9 +337,7 @@ func TestRefreshTokenCannotOutliveOriginalSignIn(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			authTime := time.Now().UTC().Add(-tc.elapsed)
-			request := &authRequest{ClientID: "app", UserID: id, Scopes: "openid offline_access", AuthTime: &authTime}
-			_, first, _, err := s.CreateAccessAndRefreshTokens(ctx, request, "")
-			require.NoError(t, err)
+			first := issueRefresh(t, s, id, "openid offline_access", authTime)
 			var firstRow refreshToken
 			require.NoError(t, s.db.First(&firstRow, "token_hash = ?", hash(first)).Error)
 			expectedExpiry := time.Now().UTC().Add(refreshTokenLifetime)
@@ -372,10 +377,7 @@ func TestRefreshTokenRejectsOldAuthentication(t *testing.T) {
 
 	// An existing token issued before this policy must not bypass it merely
 	// because its individual 30-day expiry is still in the future.
-	currentAuthTime := time.Now().UTC()
-	request := &authRequest{ClientID: "app", UserID: id, Scopes: "openid offline_access", AuthTime: &currentAuthTime}
-	_, value, _, err := s.CreateAccessAndRefreshTokens(ctx, request, "")
-	require.NoError(t, err)
+	value := newRefreshChain(t, s, id)
 	require.NoError(t, s.db.Model(&refreshToken{}).Where("token_hash = ?", hash(value)).Update("auth_time", time.Now().UTC().Add(-91*24*time.Hour)).Error)
 	_, err = s.TokenRequestByRefreshToken(ctx, value)
 	require.ErrorIs(t, err, op.ErrInvalidRefreshToken)
@@ -399,9 +401,7 @@ func TestExpiredCredentialsAreRejected(t *testing.T) {
 	_, err = s.AuthRequestByCode(ctx, "expired-code")
 	require.Error(t, err)
 
-	signedInAt := time.Now().UTC()
-	_, refresh, _, err := s.CreateAccessAndRefreshTokens(ctx, &authRequest{ClientID: "app", UserID: id, Scopes: "openid offline_access", AuthTime: &signedInAt}, "")
-	require.NoError(t, err)
+	refresh := newRefreshChain(t, s, id)
 	require.NoError(t, s.db.Exec("UPDATE oidc_refresh_tokens SET expires_at = ? WHERE token_hash = ?", time.Now().Add(-time.Minute), hash(refresh)).Error)
 	_, err = s.TokenRequestByRefreshToken(ctx, refresh)
 	require.ErrorIs(t, err, op.ErrInvalidRefreshToken)

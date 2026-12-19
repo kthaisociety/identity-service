@@ -21,12 +21,6 @@ func WithRefreshReplayHook(ctx context.Context, notify func()) context.Context {
 	return context.WithValue(ctx, refreshReplayHookKey{}, notify)
 }
 
-// CreateAccessToken gives ZITADEL an ID and one-hour expiry for a signed access
-// JWT. The JWT itself is not stored in Postgres.
-func (s *Store) CreateAccessToken(context.Context, op.TokenRequest) (string, time.Time, error) {
-	return uuid.NewString(), time.Now().UTC().Add(accessTokenLifetime), nil
-}
-
 // ZITADEL forwards errors from token creation directly to the HTTP response.
 // Mark an invalid refresh as an OAuth grant error rather than a server error.
 func invalidRefreshGrant() error {
@@ -44,8 +38,7 @@ func refreshRequestLookupError(ctx context.Context, err error) error {
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return op.ErrInvalidRefreshToken
 	}
-	markRefreshStorageFailure(ctx)
-	return oidc.ErrServerError()
+	return tokenStorageError(ctx)
 }
 
 // CreateAccessAndRefreshTokens issues a new opaque refresh token for
@@ -53,10 +46,10 @@ func refreshRequestLookupError(ctx context.Context, err error) error {
 // in one transaction. Reusing a token revokes its entire family. ZITADEL signs
 // the access JWT separately.
 func (s *Store) CreateAccessAndRefreshTokens(ctx context.Context, request op.TokenRequest, current string) (string, string, time.Time, error) {
-	clientRequest, ok := request.(interface {
-		GetClientID() string
-		GetAuthTime() time.Time
-	})
+	if replay, ok := request.(replayRequest); ok {
+		return "", "", time.Time{}, s.revokeCode(ctx, replay)
+	}
+	clientRequest, ok := request.(op.IDTokenRequest)
 	if !ok {
 		return "", "", time.Time{}, errors.New("unsupported token request")
 	}
@@ -74,11 +67,22 @@ func (s *Store) CreateAccessAndRefreshTokens(ctx context.Context, request op.Tok
 		TokenHash: hash(value), UserID: request.GetSubject(), ClientID: clientRequest.GetClientID(),
 		Scopes: strings.Join(request.GetScopes(), " "), AuthTime: authTime,
 	}
+	jti := uuid.NewString()
+	exp := now.Add(accessTokenLifetime).Truncate(time.Second)
 	replayed := false
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if current == "" {
+			a, ok := request.(*authRequest)
+			if !ok {
+				return oidc.ErrInvalidGrant()
+			}
+			id, err := stageSignIn(tx, a, jti, exp, &absoluteExpiry)
+			if err != nil {
+				return err
+			}
 			family := refreshFamily{
-				ID: uuid.NewString(), UserID: row.UserID, ClientID: row.ClientID, ExpiresAt: absoluteExpiry,
+				ID: uuid.NewString(), SignInID: &id, UserID: row.UserID,
+				ClientID: row.ClientID, ExpiresAt: absoluteExpiry,
 			}
 			if err := tx.Create(&family).Error; err != nil {
 				return err
@@ -96,7 +100,7 @@ func (s *Store) CreateAccessAndRefreshTokens(ctx context.Context, request op.Tok
 				return refreshLookupError(err)
 			}
 			now = time.Now().UTC()
-			if family.RevokedAt != nil || !now.Before(family.ExpiresAt) || !now.Before(absoluteExpiry) {
+			if family.SignInID == nil || family.RevokedAt != nil || !now.Before(family.ExpiresAt) || !now.Before(absoluteExpiry) {
 				return invalidRefreshGrant()
 			}
 			if err := tx.First(&previous, "token_hash = ?", hash(current)).Error; err != nil {
@@ -118,6 +122,22 @@ func (s *Store) CreateAccessAndRefreshTokens(ctx context.Context, request op.Tok
 			if !now.Before(previous.ExpiresAt) {
 				return invalidRefreshGrant()
 			}
+			// The family lock prevents a concurrent code revocation until
+			// this transaction commits. Recheck the grant under that lock.
+			exp = now.Add(accessTokenLifetime).Truncate(time.Second)
+			result := tx.Exec(`UPDATE oidc_sign_ins SET
+				access_expires_at = greatest(access_expires_at, ?),
+				retain_until = greatest(retain_until, ?::timestamptz + interval '24 hours')
+				WHERE id = ? AND state = 'issued' AND revoked_at IS NULL`, exp, exp, *family.SignInID)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return invalidRefreshGrant()
+			}
+			if err := recordAccess(tx, *family.SignInID, jti, exp); err != nil {
+				return err
+			}
 			if err := tx.Model(&previous).Update("used_at", now).Error; err != nil {
 				return err
 			}
@@ -134,8 +154,8 @@ func (s *Store) CreateAccessAndRefreshTokens(ctx context.Context, request op.Tok
 		// A failed refresh transaction rolls back the old token's use. Tell the
 		// endpoint to return a retryable response, including when a lookup inside
 		// this transaction returned a sanitized server error.
-		if current != "" && !errors.Is(err, oidc.ErrInvalidGrant()) {
-			markRefreshStorageFailure(ctx)
+		if !errors.Is(err, oidc.ErrInvalidGrant()) {
+			markTokenStorageFailure(ctx)
 		}
 		var oauthErr *oidc.Error
 		if errors.As(err, &oauthErr) {
@@ -149,7 +169,7 @@ func (s *Store) CreateAccessAndRefreshTokens(ctx context.Context, request op.Tok
 		}
 		return "", "", time.Time{}, invalidRefreshGrant()
 	}
-	return uuid.NewString(), value, now.Add(accessTokenLifetime), nil
+	return jti, value, exp, nil
 }
 
 // TokenRequestByRefreshToken loads an active token or a used-token tombstone.
@@ -158,22 +178,21 @@ func (s *Store) CreateAccessAndRefreshTokens(ctx context.Context, request op.Tok
 func (s *Store) TokenRequestByRefreshToken(ctx context.Context, value string) (op.RefreshTokenRequest, error) {
 	var row refreshToken
 	now := time.Now().UTC()
-	if err := s.db.WithContext(ctx).First(&row, "token_hash = ?", hash(value)).Error; err != nil {
+	err := s.db.WithContext(ctx).Table("oidc_refresh_tokens AS t").Select("t.*").
+		Joins("JOIN oidc_refresh_families AS f ON f.id = t.family_id").
+		Joins("JOIN oidc_sign_ins AS g ON g.id = f.sign_in_id").
+		Where("t.token_hash = ? AND f.revoked_at IS NULL AND f.expires_at > ?", hash(value), now).
+		Where("g.state = 'issued' AND g.revoked_at IS NULL").Take(&row).Error
+	if err != nil {
 		return nil, refreshRequestLookupError(ctx, err)
 	}
-	var family refreshFamily
-	if err := s.db.WithContext(ctx).First(&family, "id = ?", row.FamilyID).Error; err != nil {
-		return nil, refreshRequestLookupError(ctx, err)
-	}
-	if family.RevokedAt != nil || !now.Before(family.ExpiresAt) || !now.Before(row.AuthTime.Add(refreshAbsoluteLifetime)) ||
-		(row.UsedAt == nil && !now.Before(row.ExpiresAt)) {
+	if !now.Before(row.AuthTime.Add(refreshAbsoluteLifetime)) || (row.UsedAt == nil && !now.Before(row.ExpiresAt)) {
 		return nil, op.ErrInvalidRefreshToken
 	}
-	if refreshState(ctx) != nil {
+	if tokenState(ctx) != nil {
 		claims, err := s.loadUserClaims(ctx, row.UserID)
 		if err != nil {
-			markRefreshStorageFailure(ctx)
-			return nil, oidc.ErrServerError()
+			return nil, tokenStorageError(ctx)
 		}
 		cacheRefreshClaims(ctx, claims)
 	}
@@ -197,8 +216,7 @@ func (s *Store) GetRefreshTokenInfo(ctx context.Context, clientID, value string)
 // they expire.
 func (s *Store) RevokeToken(ctx context.Context, tokenIDOrValue, userID, clientID string) *oidc.Error {
 	// The library passes the stored token ID after a successful refresh-token
-	// lookup, and the raw value if no lookup succeeded. Access-token IDs have no
-	// stored row: those JWTs expire naturally after one hour.
+	// lookup, and the raw value if no lookup succeeded. This endpoint only revokes refresh families.
 	tokenHash := tokenIDOrValue
 	if userID == "" {
 		tokenHash = hash(tokenIDOrValue)

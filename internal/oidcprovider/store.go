@@ -19,6 +19,7 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/google/uuid"
 	"github.com/kthaisociety/identity-service/internal/config"
+	"github.com/redis/go-redis/v9"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 	"gorm.io/gorm"
@@ -58,6 +59,7 @@ func (k publicKey) Key() any { return &k.private.PublicKey }
 // One Postgres database keeps OIDC state across restarts.
 type Store struct {
 	db      *gorm.DB
+	cache   *redis.Client
 	clients map[string]client
 	key     signingKey
 }
@@ -79,7 +81,25 @@ func NewStore(db *gorm.DB, cfg *config.Config) (*Store, [32]byte, error) {
 	for _, c := range cfg.Clients {
 		clients[c.ID] = client{Client: c, dev: strings.HasPrefix(cfg.Issuer, "http://")}
 	}
-	return &Store{db: db, clients: clients, key: key}, cryptoKey, nil
+	store := &Store{db: db, clients: clients, key: key}
+	if cfg.RedisURL != "" {
+		options, err := redis.ParseURL(cfg.RedisURL)
+		if err != nil {
+			return nil, cryptoKey, errors.New("invalid REDIS_URL")
+		}
+		options.MaxRetries = -1
+		options.DialTimeout = 200 * time.Millisecond
+		options.ContextTimeoutEnabled = true
+		store.cache = redis.NewClient(options)
+	}
+	return store, cryptoKey, nil
+}
+
+// Close releases the optional cache. The caller owns the database.
+func (s *Store) Close() {
+	if s.cache != nil {
+		_ = s.cache.Close()
+	}
 }
 
 // parseSigningKey is our configuration helper; the library receives the parsed key.
@@ -209,12 +229,18 @@ func (s *Store) SetUserinfoFromScopes(ctx context.Context, info *oidc.UserInfo, 
 }
 
 // SetUserinfoFromToken supplies the claims returned by /userinfo.
-func (s *Store) SetUserinfoFromToken(ctx context.Context, info *oidc.UserInfo, _, subject, _ string) error {
-	return s.userInfo(ctx, info, subject)
+func (s *Store) SetUserinfoFromToken(ctx context.Context, info *oidc.UserInfo, jti, subject, _ string) error {
+	if !s.activeToken(ctx, jti, subject, "") || s.userInfo(ctx, info, subject) != nil {
+		return oidc.ErrInvalidGrant()
+	}
+	return nil
 }
 
 // SetIntrospectionFromToken supplies claims for /oauth/introspect.
-func (s *Store) SetIntrospectionFromToken(ctx context.Context, result *oidc.IntrospectionResponse, _, subject, _ string) error {
+func (s *Store) SetIntrospectionFromToken(ctx context.Context, result *oidc.IntrospectionResponse, jti, subject, client string) error {
+	if client == "" || !s.activeToken(ctx, jti, subject, client) {
+		return oidc.ErrInvalidGrant()
+	}
 	info := new(oidc.UserInfo)
 	if err := s.userInfo(ctx, info, subject); err != nil {
 		return err

@@ -34,6 +34,7 @@ type Config struct {
 	// DatabaseURL is a Postgres connection string, e.g.
 	// postgres://identity:identity@127.0.0.1:5437/identity?sslmode=disable.
 	DatabaseURL string
+	RedisURL    string
 
 	// ServiceSecret is the shared secret callers of the internal API send as X-Service-Secret.
 	ServiceSecret       string
@@ -56,6 +57,7 @@ func Load() *Config {
 		PublicPort:          getEnv("PUBLIC_PORT", "8000"),
 		InternalPort:        getEnv("INTERNAL_PORT", "8001"),
 		DatabaseURL:         getEnv("DATABASE_URL", ""),
+		RedisURL:            getEnv("REDIS_URL", ""),
 		ServiceSecret:       getEnv("IDENTITY_SERVICE_SECRET", ""),
 		Issuer:              getEnv("OIDC_ISSUER", ""),
 		GoogleClientID:      getEnv("GOOGLE_CLIENT_ID", ""),

@@ -288,7 +288,6 @@ func TestOIDCFlowAndRefresh(t *testing.T) {
 		require.WithinDuration(t, time.Now().Add(time.Hour), time.Unix(claims.ExpiresAt, 0), time.Minute)
 	}
 	assertJWT(tokens.AccessToken, []string{"user"})
-	require.Equal(t, http.StatusBadRequest, p.exchange(code, verifier, "app", "secret", "http://127.0.0.1:8012/callback").Code)
 
 	// An app cannot silently reuse another app's code or a different redirect URI.
 	for _, tc := range []struct{ id, secret, redirect string }{
@@ -396,6 +395,14 @@ func TestAuthorizationWithoutOfflineAccessDoesNotIssueRefreshToken(t *testing.T)
 	var count int64
 	require.NoError(t, p.db.Raw("SELECT count(*) FROM oidc_refresh_families").Scan(&count).Error)
 	require.Zero(t, count)
+	id, _ := accessID(t, p, tokens)
+	internal := p.internalRouter()
+	status := func() string {
+		return checkStatus(internal, "internal-secret", "app", "secret", tokenBody(id)).Body.String()
+	}
+	require.JSONEq(t, `{"revoked":false}`, status())
+	require.Equal(t, http.StatusBadRequest, p.exchange(appURL.Query().Get("code"), verifier, "app", "secret", appCallback).Code)
+	require.JSONEq(t, `{"revoked":true}`, status())
 }
 
 func TestRefreshRejectsOldOriginalSignIn(t *testing.T) {
@@ -529,7 +536,7 @@ func TestOtherClientCannotRevokeRefreshFamily(t *testing.T) {
 }
 
 func TestRefreshReadFailuresAreRetryable(t *testing.T) {
-	for _, table := range []string{"oidc_refresh_tokens", "oidc_refresh_families", "users", "user_roles"} {
+	for _, table := range []string{"oidc_refresh_tokens", "oidc_refresh_families", "oidc_sign_ins", "users", "user_roles"} {
 		t.Run(table, func(t *testing.T) {
 			p := newPrototype(t)
 			_, tokens := p.issueLogoutTokens(t)

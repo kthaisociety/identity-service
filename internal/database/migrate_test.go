@@ -82,14 +82,26 @@ func TestRefreshFamilyMigrationBackfillAndRollback(t *testing.T) {
 	}
 	require.Len(t, uniqueIDs, 3)
 
-	// Down must not resurrect a consumed or revoked token in the old schema.
-	require.NoError(t, db.Exec("UPDATE oidc_refresh_tokens SET used_at = now() WHERE token_hash = 'existing-one'").Error)
-	require.NoError(t, db.Exec("UPDATE oidc_refresh_families SET revoked_at = now() WHERE id = ?", families["existing-two"]).Error)
+	// No code can be recovered for a pre-existing family. Roll back just
+	// the sign-in migration and reapply it without changing these families.
+	var legacy int
+	require.NoError(t, db.Raw("SELECT count(*) FROM oidc_refresh_families WHERE sign_in_id IS NULL").Scan(&legacy).Error)
+	require.Equal(t, 3, legacy)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, os.DirFS("migrations"))
 	require.NoError(t, err)
 	_, err = provider.Down(ctx)
+	require.NoError(t, err)
+	require.False(t, db.Migrator().HasTable("oidc_sign_ins"))
+	require.False(t, db.Migrator().HasTable("oidc_access_tokens"))
+	require.NoError(t, database.Migrate(ctx, db))
+	require.NoError(t, database.Migrate(ctx, db))
+
+	// Down must not resurrect a consumed or revoked token in the old schema.
+	require.NoError(t, db.Exec("UPDATE oidc_refresh_tokens SET used_at = now() WHERE token_hash = 'existing-one'").Error)
+	require.NoError(t, db.Exec("UPDATE oidc_refresh_families SET revoked_at = now() WHERE id = ?", families["existing-two"]).Error)
+	_, err = provider.DownTo(ctx, 2)
 	require.NoError(t, err)
 	var remaining []string
 	require.NoError(t, db.Raw("SELECT token_hash FROM oidc_refresh_tokens").Scan(&remaining).Error)

@@ -46,6 +46,7 @@ type authRequest struct {
 	CodeHash            *string
 	CodeExpiresAt       *time.Time
 	CodeUsed            bool
+	ReplayedAt          *time.Time
 	GoogleStateHash     *string
 	BrowserHash         string
 }
@@ -82,8 +83,9 @@ var _ op.AuthRequest = (*authRequest)(nil)
 // refreshFamily tracks one sign-in's rotation chain. Locking this row makes
 // rotation, replay revocation, and logout agree on the chain's current state.
 type refreshFamily struct {
-	ID        string `gorm:"primaryKey;type:uuid"`
-	UserID    string `gorm:"type:uuid"`
+	SignInID  *string `gorm:"type:uuid"`
+	ID        string  `gorm:"primaryKey;type:uuid"`
+	UserID    string  `gorm:"type:uuid"`
 	ClientID  string
 	ExpiresAt time.Time
 	RevokedAt *time.Time
