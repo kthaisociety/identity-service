@@ -102,6 +102,7 @@ func NewPublicRouter(d Deps) *gin.Engine {
 			metadata.IntrospectionEndpointAuthMethodsSupported = nil
 			metadata.IntrospectionEndpointAuthSigningAlgValuesSupported = nil
 			c.Header("Access-Control-Allow-Origin", "*")
+			// HEAD returns the same headers without a body; op.Discover always encodes JSON.
 			if c.Request.Method == http.MethodHead {
 				c.Header("Content-Type", "application/json")
 				c.Status(http.StatusOK)
