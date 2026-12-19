@@ -1,0 +1,54 @@
+package oidcprovider
+
+import (
+	"context"
+	"time"
+
+	"gorm.io/gorm"
+)
+
+// CleanupSignIns runs one bounded batch. The token endpoint has a 30-second
+// deadline, so a five-minute-old issuing row cannot still be finalized.
+// Delete children in batches too: a family may contain many rotated hashes.
+func (s *Store) CleanupSignIns(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`DELETE FROM oidc_access_tokens WHERE jti IN (
+				SELECT jti FROM oidc_access_tokens WHERE expires_at <= now()
+				ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED)`).Error; err != nil {
+			return err
+		}
+
+		var ids []string
+		if err := tx.Raw(`SELECT id FROM oidc_sign_ins
+			WHERE (state = 'issuing' AND created_at < now() - interval '5 minutes')
+			   OR (state = 'issued' AND retain_until <= now())
+			ORDER BY retain_until, id LIMIT 100`).Scan(&ids).Error; err != nil || len(ids) == 0 {
+			return err
+		}
+
+		// Follow the same pending request -> family -> sign-in order as replay.
+		for _, query := range []string{
+			`DELETE FROM oidc_auth_requests WHERE id IN
+				(SELECT request_id FROM oidc_sign_ins WHERE id IN ? AND state = 'issuing')`,
+			`DELETE FROM oidc_refresh_tokens WHERE token_hash IN (
+				SELECT t.token_hash FROM oidc_refresh_tokens t
+				JOIN oidc_refresh_families f ON f.id = t.family_id
+				JOIN oidc_sign_ins g ON g.id = f.sign_in_id
+				WHERE g.id IN ? AND (g.state = 'issuing' OR f.expires_at <= now())
+				LIMIT 1000 FOR UPDATE OF t SKIP LOCKED)`,
+			`DELETE FROM oidc_refresh_families f USING oidc_sign_ins g
+				WHERE f.sign_in_id = g.id AND g.id IN ? AND (g.state = 'issuing' OR f.expires_at <= now())
+				AND NOT EXISTS (SELECT FROM oidc_refresh_tokens WHERE family_id = f.id)`,
+			`DELETE FROM oidc_sign_ins g WHERE id IN ?
+				AND NOT EXISTS (SELECT FROM oidc_refresh_families WHERE sign_in_id = g.id)
+				AND (state = 'issuing' OR NOT EXISTS (SELECT FROM oidc_access_tokens WHERE sign_in_id = g.id))`,
+		} {
+			if err := tx.Exec(query, ids).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}

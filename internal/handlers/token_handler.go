@@ -2,14 +2,16 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/kthaisociety/identity-service/internal/oidcprovider"
 )
 
 // tokenResponseBuffer holds the provider's small JSON response until we know
-// whether refresh storage failed in Postgres.
+// whether token storage failed in Postgres.
 type tokenResponseBuffer struct {
 	header http.Header
 	body   bytes.Buffer
@@ -31,15 +33,17 @@ func (w *tokenResponseBuffer) Write(value []byte) (int, error) {
 	return w.body.Write(value)
 }
 
-// tokenEndpoint delegates OAuth to ZITADEL. The library maps every refresh
-// lookup error to invalid_grant, so request-local read and rotation failures
+// tokenEndpoint delegates OAuth to ZITADEL. The library maps code and refresh
+// lookup errors to invalid_grant, so request-local storage failures
 // replace that response with a retryable error. Other provider 5xx bodies are also
 // replaced because they can contain raw database error descriptions.
 func tokenEndpoint(provider http.Handler) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		ctx, refreshState := oidcprovider.TrackRefreshRequest(c.Request.Context())
-		ctx = oidcprovider.WithRefreshReplayHook(ctx, func() {
-			markFailure(c, "refresh_replay")
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
+		defer cancel()
+		ctx, state := oidcprovider.TrackTokenRequest(ctx)
+		ctx = oidcprovider.WithReplayHook(ctx, func(category string) {
+			markFailure(c, category)
 		})
 		buffered := &tokenResponseBuffer{header: make(http.Header)}
 		provider.ServeHTTP(buffered, c.Request.WithContext(ctx))
@@ -48,7 +52,7 @@ func tokenEndpoint(provider http.Handler) gin.HandlerFunc {
 		if status == 0 {
 			status = http.StatusOK
 		}
-		if refreshState.StorageFailed() {
+		if state.StorageFailed() || ctx.Err() != nil {
 			markFailure(c, "token_store_failed")
 			tokenServerError(c, http.StatusServiceUnavailable)
 			return

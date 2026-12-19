@@ -9,6 +9,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/redis/go-redis/v9"
 )
 
 // Client is one app allowed to use identity's OIDC endpoints.
@@ -34,6 +36,8 @@ type Config struct {
 	// DatabaseURL is a Postgres connection string, e.g.
 	// postgres://identity:identity@127.0.0.1:5437/identity?sslmode=disable.
 	DatabaseURL string
+	// RedisURL optionally enables shared access-token status caching.
+	RedisURL string
 
 	// ServiceSecret is the shared secret callers of the internal API send as X-Service-Secret.
 	ServiceSecret       string
@@ -56,6 +60,7 @@ func Load() *Config {
 		PublicPort:          getEnv("PUBLIC_PORT", "8000"),
 		InternalPort:        getEnv("INTERNAL_PORT", "8001"),
 		DatabaseURL:         getEnv("DATABASE_URL", ""),
+		RedisURL:            getEnv("REDIS_URL", ""),
 		ServiceSecret:       getEnv("IDENTITY_SERVICE_SECRET", ""),
 		Issuer:              getEnv("OIDC_ISSUER", ""),
 		GoogleClientID:      getEnv("GOOGLE_CLIENT_ID", ""),
@@ -67,7 +72,19 @@ func Load() *Config {
 	}
 }
 
-// Validate fails if a required setting is missing, naming every missing variable at once.
+// RedisOptions validates the optional URL without exposing credentials in errors.
+func (c *Config) RedisOptions() (*redis.Options, error) {
+	if c.RedisURL == "" {
+		return nil, nil
+	}
+	options, err := redis.ParseURL(c.RedisURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid REDIS_URL")
+	}
+	return options, nil
+}
+
+// Validate checks configuration before startup and names all missing settings at once.
 func (c *Config) Validate() error {
 	var missing []string
 	for name, value := range map[string]string{
@@ -91,6 +108,9 @@ func (c *Config) Validate() error {
 	}
 	if c.PublicPort == c.InternalPort {
 		return fmt.Errorf("PUBLIC_PORT and INTERNAL_PORT must differ (both %s)", c.PublicPort)
+	}
+	if _, err := c.RedisOptions(); err != nil {
+		return err
 	}
 	issuer, err := url.Parse(c.Issuer)
 	// url.Parse normalizes the scheme, but the raw issuer is published in

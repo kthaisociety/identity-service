@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/joho/godotenv"
+	"github.com/redis/go-redis/v9"
+	"github.com/redis/go-redis/v9/logging"
 
 	"github.com/kthaisociety/identity-service/internal/config"
 	"github.com/kthaisociety/identity-service/internal/database"
@@ -27,6 +29,7 @@ func main() {
 	// The provider library uses slog.Default for its protocol errors. Keep
 	// those records useful without printing raw error objects or request data.
 	slog.SetDefault(safelog.New(os.Stderr))
+	redis.SetLogger(&logging.VoidLogger{})
 
 	// Best effort: in a container the variables are set directly and there's no .env.
 	_ = godotenv.Load()
@@ -52,6 +55,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	defer store.Close()
 	provider, err := oidcprovider.New(store, cryptoKey, cfg)
 	if err != nil {
 		log.Fatal(err)
@@ -82,12 +86,29 @@ func main() {
 		newServer("internal", net.JoinHostPort(cfg.Host, cfg.InternalPort), handlers.NewInternalRouter(deps)),
 	}
 
+	go runCleanup(ctx, store)
 	<-ctx.Done()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for _, srv := range servers {
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			log.Printf("shutdown %s: %v", srv.Addr, err)
+		}
+	}
+}
+
+// Keep periodic database maintenance in one place as more tables are added.
+func runCleanup(ctx context.Context, store *oidcprovider.Store) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := store.CleanupSignIns(ctx); err != nil && ctx.Err() == nil {
+				slog.Error("sign-in cleanup failed")
+			}
 		}
 	}
 }

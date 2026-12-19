@@ -134,8 +134,8 @@ func reject(c *gin.Context, status int, category string) {
 	c.AbortWithStatus(status)
 }
 
-// postOnly rejects other methods and URL queries before ZITADEL can read
-// credentials from a query string merged into the POST form.
+// postOnly rejects unsupported methods and URL queries before any handler
+// can merge credentials from the query string with the POST form.
 func postOnly(next gin.HandlerFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request.Method != http.MethodPost {
@@ -144,7 +144,7 @@ func postOnly(next gin.HandlerFunc) gin.HandlerFunc {
 			return
 		}
 		if c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery {
-			c.AbortWithStatus(http.StatusBadRequest)
+			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
 			return
 		}
 		next(c)
@@ -207,6 +207,8 @@ func providerFailureCategory(route string) string {
 		return "authorization_callback_failed"
 	case "/oauth/token":
 		return "token_exchange_failed"
+	case "/v1/access-tokens/revocation":
+		return "access_status_failed"
 	default:
 		return ""
 	}
@@ -386,7 +388,7 @@ func clearLogoutCookies(c *gin.Context, d Deps) {
 }
 
 // NewInternalRouter serves other KTHAIS services on the internal network only.
-// /v1 requires the service secret but has no business routes in this prototype.
+// All /v1 responses are private, including authentication errors.
 func NewInternalRouter(d Deps) *gin.Engine {
 	r := gin.New()
 	r.Use(failureLogging("internal"), safeRecovery())
@@ -394,10 +396,8 @@ func NewInternalRouter(d Deps) *gin.Engine {
 	r.GET("/health", health(d.PingDB))
 
 	// Every route attached to v1 is protected by the requireServiceSecret middleware.
-	v1 := r.Group("/v1", requireServiceSecret(d.ServiceSecret))
-	_ = v1 // user and role management goes here
-
-	// What will live under v1 later: Internal APIs called only by other microservices (e.g. fetching private user data, changing roles, or creating Google Workspace accounts).
+	v1 := r.Group("/v1", tokenCacheHeaders, requireServiceSecret(d.ServiceSecret))
+	v1.Any("/access-tokens/revocation", postOnly(accessTokenStatus(d.AuthStore)))
 
 	return r
 }

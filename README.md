@@ -5,7 +5,7 @@ Every KTHAIS app signs people in through it ([OIDC](https://openid.net/developer
 and other services manage users and kthais.com Google Workspace accounts through its internal API.
 
 **Status: local sign-in prototype.** It serves OIDC authorization code and refresh flows, Google sign-in,
-roles in JWTs, JWKS, discovery, and Postgres-backed SSO sessions. The internal `/v1` API, legacy-user
+roles in JWTs, JWKS, discovery, Postgres-backed SSO sessions and internal access-token status. User management, legacy-user
 import, Workspace administration and app integration are later rollout steps.
 
 ## Start here
@@ -13,7 +13,8 @@ import, Workspace administration and app integration are later rollout steps.
 1. Read [`CONTEXT.md`](CONTEXT.md) for the vocabulary.
 2. Read the decisions in [`docs/adr/`](docs/adr/), including the [OIDC library](docs/adr/0006-zitadel-oidc-provider-library.md),
    [SSO sessions](docs/adr/0007-postgres-sso-sessions.md), [signing key](docs/adr/0008-single-configured-signing-key.md),
-   and [refresh-token policy](docs/adr/0009-refresh-token-rotation-and-replay.md).
+   [refresh-token policy](docs/adr/0009-refresh-token-rotation-and-replay.md) and
+   [access-token revocation](docs/adr/0010-access-token-revocation.md).
 3. Look at the existing services below for behavior that later rollout steps must preserve.
 
 ### What exists today
@@ -81,6 +82,7 @@ All from env ([PCR 0001](docs/pcr/0001-config-from-env.md)); see `.env.example`.
 | Variable | Secret | |
 |---|---|---|
 | `DATABASE_URL` | yes | Postgres connection string |
+| `REDIS_URL` | yes | optional private Redis connection URL for access-token status. Leave empty to use Postgres directly. |
 | `IDENTITY_SERVICE_SECRET` | yes | shared with every caller of the internal API |
 | `HOST`, `PUBLIC_PORT`, `INTERNAL_PORT` | no | default all interfaces, `8000`, `8001` |
 | `OIDC_ISSUER` | no | public HTTPS origin, or localhost HTTP for development |
@@ -97,11 +99,14 @@ starts at `/authorize`, visits Google through `/login`, and returns to `/auth/ca
 This prototype rejects `prompt` (including `prompt=none`) and `max_age` until forced reauthentication
 and silent login are implemented. Apps should request `offline_access` and have their backend renew tokens
 at `/oauth/token` with `grant_type=refresh_token`, rather than use silent iframe renewal.
-Apps verify access JWTs against `/keys`, including issuer, audience and expiry. Access tokens last one hour;
-refresh tokens rotate and each expires within 30 days when the app requests `offline_access`; renewal stops
+Apps verify access JWTs locally and [check their status](#access-token-status). Access tokens last one hour.
+Refresh tokens rotate and each expires within 30 days when the app requests `offline_access`. Renewal stops
 90 days after the original sign-in. Reusing a rotated refresh token revokes that sign-in's refresh-token
-chain, so app backends must coordinate refreshes for each session. A `503` during refresh means a storage
-failure occurred before rotation or the rotation rolled back; the app can keep the token and retry.
+chain. Serialize code exchanges and refreshes per session. Redeem a code once within one minute.
+If the exchange outcome is uncertain, restart sign-in. A validated duplicate revokes the associated
+sign-in even after the first minute. On a retryable refresh 5xx keep the refresh token.
+On `invalid_grant` end that session.
+
 The identity browser session lasts 12 hours. On logout, the app backend uses its saved ID token as the
 logout hint, revokes its refresh token at `/revoke`, and clears its own session. It then sends the browser to `/end_session` with
 that ID token as `id_token_hint`; GET and POST are supported. Identity validates the hint, client and return
@@ -116,6 +121,52 @@ client cannot test logout against staging identity; use `lucid-staging` for that
 
 Failed sign-ins and recovered panics log a fixed category, listener, route pattern and status for staging
 diagnosis. Request values, personal data, raw errors and panic contents are excluded from these logs.
+
+### Access-token status
+
+Keep tokens server-side. Verify the access JWT signature with cached JWKS from `/keys`, the issuer,
+the app's audience, expiry and token type before using its `jti`. Never substitute an ID token.
+After refresh, atomically replace the session's tokens and current access ID. Never authorize a
+session past access expiry without a valid replacement.
+
+On the **internal listener only**, send `POST /v1/access-tokens/revocation` without a query string.
+Include `X-Service-Secret` and use standard HTTP Basic with the registered client ID and secret
+(in Go, `req.SetBasicAuth(clientID, secret)`). Do not form-encode either value. Send only
+`{"jti":"<canonical lowercase UUID>"}` as JSON (256 bytes maximum). Responses use `Cache-Control: no-store`.
+This checks revocation for the authenticated app. It cannot verify a JWT.
+
+| Response | Backend action |
+| --- | --- |
+| 200 `{"revoked":false}` | Allow the locally verified token. Cache the decision for at most 30 seconds or until token expiry, whichever comes first. |
+| 200 `{"revoked":true}` | Discard any prior active decision and end just this session. |
+| 404 `not_found` | Unknown, expired or another client's ID. Require a new sign-in. |
+| 400 `invalid_request` or 401 `unauthorized` | Deny access and check the request or service credentials. |
+| 405 with `Allow: POST` | Use POST. |
+| 503 `server_error` or unreachable service | Use only a still-fresh active decision. Otherwise temporarily deny protected requests, keep the session and check again after recovery. |
+
+Coalesce simultaneous checks for the same session. Reads never extend a cached decision.
+An explicit revocation always wins. Apps must still clear their own session on logout.
+
+Identity also checks tracked access IDs at `/userinfo` and `/oauth/introspect`.
+`/userinfo` returns 403 when the provider's storage hook rejects an untracked or revoked ID
+or cannot load the required data. Introspection limits results to the authenticated client.
+Use the internal status endpoint for app session decisions.
+
+### Operating the status endpoint
+
+Postgres is authoritative. Leave `REDIS_URL` empty to query it directly. To reduce reads, configure
+a private Redis instance per environment with a secret `rediss://` URL and restrict network access.
+Size Redis to avoid evicting revocation markers, prefer `noeviction` and keep replica clocks in sync.
+Identity caps active answers at 10 seconds and writes a revocation marker after the database commit.
+If that write fails, the combined delay can reach about 40 seconds plus request time. A Redis
+failure falls back to Postgres. Both `/health` routes continue to check Postgres alone.
+Monitor Redis connectivity, status latency, 503s, cache invalidation failures and cleanup errors.
+Measure staging traffic before changing either lifetime.
+
+Identity runs one bounded cleanup batch per minute. Unfinished issuance is eligible after five
+minutes, beyond the 30-second exchange deadline. Sign-ins remain for one day after the last
+access or absolute refresh expiry, whichever is later. Staging sessions predating tracking
+must sign in again. Stop rollout if production clients rely on untracked tokens.
 
 ## Delivery
 
