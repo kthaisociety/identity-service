@@ -15,6 +15,54 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestOIDCCORS(t *testing.T) {
+	p := newPrototype(t)
+	request := func(router http.Handler, path, method, preflight string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, path, nil)
+		r.Header.Set("Origin", "https://unrelated.example")
+		if preflight != "" {
+			r.Header.Set("Access-Control-Request-Method", preflight)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		assert.Empty(t, w.Header().Get("Access-Control-Allow-Credentials"), "%s %s", method, path)
+		return w
+	}
+
+	for _, path := range []string{"/keys", "/.well-known/openid-configuration"} {
+		for _, method := range []string{"GET", "HEAD"} {
+			w := request(p.router, path, method, "")
+			assert.Equal(t, http.StatusOK, w.Code, path)
+			assert.Equal(t, "*", w.Header().Get("Access-Control-Allow-Origin"), path)
+			w = request(p.router, path, "OPTIONS", method)
+			assert.Equal(t, http.StatusNoContent, w.Code, path)
+			assert.Equal(t, "*", w.Header().Get("Access-Control-Allow-Origin"), path)
+			assert.Equal(t, method, w.Header().Get("Access-Control-Allow-Methods"), path)
+			assert.Empty(t, w.Body.String(), path)
+		}
+		w := request(p.router, path, "OPTIONS", "POST")
+		assert.Empty(t, w.Header().Get("Access-Control-Allow-Origin"), path)
+	}
+
+	for _, tc := range []struct {
+		router       http.Handler
+		path, method string
+	}{
+		{p.router, "/authorize", "GET"},
+		{p.router, "/end_session", "GET"},
+		{p.internal, "/oauth/token", "POST"},
+		{p.internal, "/revoke", "POST"},
+		{p.internal, "/userinfo", "GET"},
+		{p.internal, statusRoute, "POST"},
+	} {
+		w := request(tc.router, tc.path, tc.method, "")
+		assert.Empty(t, w.Header().Get("Access-Control-Allow-Origin"), tc.path)
+		w = request(tc.router, tc.path, "OPTIONS", tc.method)
+		assert.Empty(t, w.Header().Get("Access-Control-Allow-Origin"), tc.path)
+	}
+}
+
 func captureSafeLogs(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	previous := slog.Default()
