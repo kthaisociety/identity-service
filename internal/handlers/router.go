@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/kthaisociety/identity-service/internal/googleauth"
 	"github.com/kthaisociety/identity-service/internal/oidcprovider"
+	"github.com/rs/cors"
 	"github.com/zitadel/oidc/v3/pkg/op"
 )
 
@@ -93,7 +94,6 @@ func NewPublicRouter(d Deps) *gin.Engine {
 
 		r.GET("/end_session", endSession(d))
 		r.POST("/end_session", endSession(d))
-		r.Any("/keys", gin.WrapH(d.Provider))
 		discovery := func(c *gin.Context) {
 			ctx := op.ContextWithIssuer(c.Request.Context(), d.Provider.IssuerFromRequest(c.Request))
 			metadata := op.CreateDiscoveryConfig(ctx, d.Provider, d.Provider.Storage())
@@ -101,7 +101,6 @@ func NewPublicRouter(d Deps) *gin.Engine {
 			metadata.IntrospectionEndpoint = ""
 			metadata.IntrospectionEndpointAuthMethodsSupported = nil
 			metadata.IntrospectionEndpointAuthSigningAlgValuesSupported = nil
-			c.Header("Access-Control-Allow-Origin", "*")
 			// HEAD returns the same headers without a body; op.Discover always encodes JSON.
 			if c.Request.Method == http.MethodHead {
 				c.Header("Content-Type", "application/json")
@@ -110,8 +109,16 @@ func NewPublicRouter(d Deps) *gin.Engine {
 			}
 			op.Discover(c.Writer, metadata)
 		}
-		r.GET("/.well-known/openid-configuration", discovery)
-		r.HEAD("/.well-known/openid-configuration", discovery)
+		// Only public metadata supports cross-origin reads, without credentials.
+		reads := []string{http.MethodGet, http.MethodHead}
+		publicCORS := gin.WrapF(cors.New(cors.Options{AllowedMethods: reads}).HandlerFunc)
+		for path, handler := range map[string]gin.HandlerFunc{
+			"/keys":                             gin.WrapH(d.Provider),
+			"/.well-known/openid-configuration": discovery,
+		} {
+			r.Match(reads, path, publicCORS, handler)
+			r.OPTIONS(path, publicCORS)
+		}
 		r.GET("/signed-out", func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	}
 

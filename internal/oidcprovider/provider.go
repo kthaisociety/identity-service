@@ -14,6 +14,8 @@ func New(store *Store, key [32]byte, cfg *config.Config) (*op.Provider, error) {
 	// these routes only on the internal listener, so advertise their internal
 	// URLs while keeping the route paths and public issuer unchanged (ADR 0011).
 	options := []op.Option{
+		// Disable provider-wide credentialed CORS. Gin opts in only public metadata.
+		op.WithCORSOptions(nil),
 		op.WithCustomTokenEndpoint(op.NewEndpointWithURL("/oauth/token", cfg.InternalOrigin+"/oauth/token")),
 		op.WithCustomRevocationEndpoint(op.NewEndpointWithURL("/revoke", cfg.InternalOrigin+"/revoke")),
 		op.WithCustomUserinfoEndpoint(op.NewEndpointWithURL("/userinfo", cfg.InternalOrigin+"/userinfo")),

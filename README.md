@@ -51,6 +51,10 @@ to OIDC. App backends fetch discovery from the public issuer and use the exact e
 it returns. Only `/v1/…` needs `X-Service-Secret`. The internal OIDC routes keep their normal
 client or bearer authentication. Neither listener serves `/oauth/introspect`.
 
+Only discovery and `/keys` allow cross-origin browser reads (GET and HEAD, without
+credentials). Both handle OPTIONS preflight requests. App backends call the internal
+endpoints directly.
+
 Before rollout, set `OIDC_INTERNAL_ORIGIN` in the deployment and route it privately to
 `INTERNAL_PORT`. Its name appears in public discovery. Restrict access at the network
 boundary. HTTP is allowed on the single-host Dokploy network under [ADR 0011](docs/adr/0011-oidc-route-split.md).
