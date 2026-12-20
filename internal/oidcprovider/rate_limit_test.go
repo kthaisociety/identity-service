@@ -68,7 +68,9 @@ func TestSharedSignInLimit(t *testing.T) {
 func TestLocalSignInLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := signInLimits{limit: 1}
-		for i := range maxLocalWindows {
+		require.Zero(t, l.local("/login", "first"))
+		time.Sleep(time.Second)
+		for i := range maxLocalWindows - 1 {
 			require.Zero(t, l.local("/login", strconv.Itoa(i)))
 		}
 		require.Zero(t, l.local("/login", "extra"))
@@ -88,6 +90,11 @@ func TestLocalSignInLimit(t *testing.T) {
 		}
 		synctest.Wait()
 		require.EqualValues(t, 1, admitted.Load())
-		require.Len(t, l.windows, 1)
+		// The full map expired just after the sweep at second 60. The next
+		// sweep at second 65 should restore independent windows for new IPs.
+		time.Sleep(4 * time.Second)
+		require.Zero(t, l.local("/login", "new-a"))
+		require.Zero(t, l.local("/login", "new-b"))
+		require.Len(t, l.windows, 3)
 	})
 }

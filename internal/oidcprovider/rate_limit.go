@@ -64,7 +64,7 @@ func (l *signInLimits) local(route, key string) time.Duration {
 				delete(l.windows, k)
 			}
 		}
-		l.nextSweep = now.Add(time.Minute)
+		l.nextSweep = now.Add(5 * time.Second)
 	}
 	// At capacity, new addresses share one overflow window per route.
 	// Never evict a live window to make room for a different address.
