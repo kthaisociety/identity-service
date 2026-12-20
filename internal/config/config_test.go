@@ -28,7 +28,7 @@ func validConfig() *Config {
 func TestInternalOrigin(t *testing.T) {
 	c := validConfig()
 	for _, origin := range []string{
-		"", c.Issuer, "http://127.0.0.1:8011/", "http://identity.internal",
+		"", c.Issuer, "http://127.0.0.1:8011/", "ftp://identity.internal",
 		"https://user:secret@identity.internal", "https://identity.internal/",
 		"https://identity.internal/path", "https://identity.internal?", "https://identity.internal#",
 		"https://identity.internal:", "https://identity.internal:65536",
@@ -46,6 +46,10 @@ func TestInternalOrigin(t *testing.T) {
 	c.InternalOrigin = "http://127.0.0.1"
 	assert.ErrorContains(t, c.Validate(), "OIDC_INTERNAL_ORIGIN")
 
+	c.Issuer = "http://identity.example"
+	c.GoogleRedirectURI = c.Issuer + "/auth/callback"
+	assert.ErrorContains(t, c.Validate(), "OIDC_ISSUER")
+
 	c.Issuer = "https://identity.example/"
 	c.GoogleRedirectURI = "https://identity.example/auth/callback"
 	c.InternalOrigin = "https://identity.internal"
@@ -61,8 +65,8 @@ func TestInternalOrigin(t *testing.T) {
 	assert.ErrorContains(t, c.Validate(), "OIDC_INTERNAL_ORIGIN")
 	c.Issuer = "https://identity.example"
 	c.GoogleRedirectURI = c.Issuer + "/auth/callback"
-	c.InternalOrigin = "http://localhost:8011"
-	assert.ErrorContains(t, c.Validate(), "OIDC_INTERNAL_ORIGIN")
+	c.InternalOrigin = "http://identity:8001"
+	assert.NoError(t, c.Validate())
 	t.Setenv("OIDC_INTERNAL_ORIGIN", "https://identity.internal")
 	c.InternalOrigin = Load().InternalOrigin
 	assert.NoError(t, c.Validate())

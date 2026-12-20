@@ -103,8 +103,7 @@ func oidcOrigin(raw string) (*url.URL, bool) {
 			return nil, false
 		}
 	}
-	local := u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"
-	return u, u.Scheme == "https" || (u.Scheme == "http" && local)
+	return u, u.Scheme == "https" || u.Scheme == "http"
 }
 
 // Validate checks configuration before startup and names all missing settings at once.
@@ -137,12 +136,11 @@ func (c *Config) Validate() error {
 		return err
 	}
 	issuer, ok := oidcOrigin(c.Issuer)
-	if !ok {
+	if !ok || (issuer.Scheme == "http" && issuer.Hostname() != "localhost" && issuer.Hostname() != "127.0.0.1") {
 		return fmt.Errorf("OIDC_ISSUER must be an HTTPS origin (HTTP is allowed only on localhost)")
 	}
-	internal, ok := oidcOrigin(c.InternalOrigin)
-	if !ok || (issuer.Scheme == "https" && internal.Scheme != "https") {
-		return fmt.Errorf("OIDC_INTERNAL_ORIGIN must be a separate HTTPS origin (HTTP only for local development)")
+	if _, ok := oidcOrigin(c.InternalOrigin); !ok {
+		return fmt.Errorf("OIDC_INTERNAL_ORIGIN must be an HTTP or HTTPS origin")
 	}
 	defaultPort := ":443"
 	if issuer.Scheme == "http" {

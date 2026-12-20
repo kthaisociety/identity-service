@@ -52,9 +52,10 @@ it returns. Only `/v1/…` needs `X-Service-Secret`. The internal OIDC routes ke
 client or bearer authentication. Neither listener serves `/oauth/introspect`.
 
 Before rollout, set `OIDC_INTERNAL_ORIGIN` in the deployment and route it privately to
-`INTERNAL_PORT` with TLS. Its name appears in public discovery. Restrict access at the network
-boundary and verify that each app backend can resolve it and trust its certificate. Refresh any
-cached discovery documents and update clients that build URLs from the issuer.
+`INTERNAL_PORT`. Its name appears in public discovery. Restrict access at the network
+boundary. HTTP is allowed on the single-host Dokploy network under [ADR 0011](docs/adr/0011-oidc-route-split.md).
+Refresh cached discovery documents and verify each backend can exchange a code using the
+advertised token URL.
 
 ## Running locally
 
@@ -94,7 +95,7 @@ All from env ([PCR 0001](docs/pcr/0001-config-from-env.md)); see `.env.example`.
 | `IDENTITY_SERVICE_SECRET` | yes | shared with callers of the `/v1` API |
 | `HOST`, `PUBLIC_PORT`, `INTERNAL_PORT` | no | default all interfaces, `8000`, `8001` |
 | `OIDC_ISSUER` | no | public HTTPS origin, or localhost HTTP for development |
-| `OIDC_INTERNAL_ORIGIN` | no | distinct private HTTPS origin for app backends, without a trailing slash. Local example `http://127.0.0.1:8011` |
+| `OIDC_INTERNAL_ORIGIN` | no | distinct private HTTP or HTTPS origin for app backends, without a trailing slash. Local example `http://127.0.0.1:8011` |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | yes | Google OAuth client held only by identity |
 | `GOOGLE_REDIRECT_URI` | no | the issuer plus `/auth/callback` |
 | `OIDC_SIGNING_KEY_PEM_BASE64`, `OIDC_CRYPTO_KEY_BASE64` | yes | stable signing and encryption keys |

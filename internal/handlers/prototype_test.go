@@ -63,7 +63,7 @@ type prototype struct {
 	browserCookie *http.Cookie
 }
 
-const internalOrigin = "https://identity.internal"
+const internalOrigin = "http://identity:8001"
 
 func newPrototype(t *testing.T) *prototype {
 	return newPrototypeWithIssuer(t, "http://127.0.0.1:8010")
@@ -146,7 +146,7 @@ func (p *prototype) requestWithBrowserAndSite(method, path string, form url.Valu
 	w := httptest.NewRecorder()
 	switch req.URL.Path {
 	case "/oauth/token", "/revoke", "/userinfo":
-		req.Host = strings.TrimPrefix(internalOrigin, "https://")
+		req.Host = strings.TrimPrefix(internalOrigin, "http://")
 		p.internal.ServeHTTP(w, req)
 	default:
 		p.router.ServeHTTP(w, req)
