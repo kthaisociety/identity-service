@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ func testStoreConfig(t *testing.T) *config.Config {
 	require.NoError(t, err)
 	pemKey := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: mustPKCS8(t, key)})
 	return &config.Config{
+		OAuthRateLimit:      60,
 		SigningKeyPEMBase64: base64.StdEncoding.EncodeToString(pemKey),
 		CryptoKeyBase64:     base64.StdEncoding.EncodeToString(make([]byte, 32)),
 		Clients:             []config.Client{{ID: "app", Secret: "secret", RedirectURIs: []string{"http://127.0.0.1:8012/callback"}}},
@@ -415,4 +417,52 @@ func TestExpiredCredentialsAreRejected(t *testing.T) {
 	require.NoError(t, s.db.Exec("UPDATE oidc_sessions SET expires_at = ? WHERE id_hash = ?", time.Now().Add(-time.Minute), hash(cookie)).Error)
 	_, _, err = s.SessionUser(ctx, cookie)
 	require.Error(t, err)
+}
+
+func TestCreateAuthRequestEnforcesParameterLimits(t *testing.T) {
+	valid := func() *oidc.AuthRequest {
+		return &oidc.AuthRequest{
+			ClientID:            strings.Repeat("c", MaxAuthorizeClientIDBytes),
+			RedirectURI:         "http://127.0.0.1:8012/" + strings.Repeat("r", MaxAuthorizeRedirectURIBytes-len("http://127.0.0.1:8012/")),
+			State:               strings.Repeat("s", MaxAuthorizeStateBytes),
+			Nonce:               strings.Repeat("n", MaxAuthorizeNonceBytes),
+			Scopes:              []string{strings.Repeat("x", MaxAuthorizeScopeBytes)},
+			ResponseType:        oidc.ResponseTypeCode,
+			CodeChallenge:       strings.Repeat("k", MaxAuthorizeCodeChallengeBytes),
+			CodeChallengeMethod: oidc.CodeChallengeMethodS256,
+		}
+	}
+
+	s := testStore(t)
+	ctx := WithBrowserBinding(context.Background(), mustBrowserBinding(t))
+	_, err := s.CreateAuthRequest(ctx, valid(), "")
+	require.NoError(t, err, "exact boundary values must be accepted")
+
+	for _, tc := range []struct {
+		name             string
+		mutate           func(*oidc.AuthRequest)
+		redirectDisabled bool
+	}{
+		{"client_id", func(r *oidc.AuthRequest) { r.ClientID += "x" }, true},
+		{"redirect_uri", func(r *oidc.AuthRequest) { r.RedirectURI += "x" }, true},
+		{"state", func(r *oidc.AuthRequest) { r.State += "x" }, true},
+		{"nonce", func(r *oidc.AuthRequest) { r.Nonce += "x" }, false},
+		{"scope", func(r *oidc.AuthRequest) { r.Scopes = append(r.Scopes, "a") }, false},
+		{"code_challenge", func(r *oidc.AuthRequest) { r.CodeChallenge += "x" }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := testStore(t)
+			req := valid()
+			tc.mutate(req)
+			_, err := store.CreateAuthRequest(ctx, req, "")
+			require.Error(t, err)
+			var oidcErr *oidc.Error
+			require.ErrorAs(t, err, &oidcErr)
+			require.Equal(t, oidc.InvalidRequest, oidcErr.ErrorType)
+			require.Equal(t, tc.redirectDisabled, oidcErr.IsRedirectDisabled())
+			var count int64
+			require.NoError(t, store.db.Raw("SELECT count(*) FROM oidc_auth_requests").Scan(&count).Error)
+			require.Zero(t, count)
+		})
+	}
 }

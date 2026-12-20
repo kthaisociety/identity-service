@@ -7,13 +7,34 @@ import (
 	"gorm.io/gorm"
 )
 
-// CleanupSignIns runs one bounded batch. The token endpoint has a 30-second
-// deadline, so a five-minute-old issuing row cannot still be finalized.
-// Delete children in batches too: a family may contain many rotated hashes.
+// CleanupSignIns removes expired browser sessions, abandoned authorization
+// requests, expired access IDs, and eligible sign-ins and refresh families
+// in bounded batches. The five-minute grace exceeds the 30-second exchange
+// deadline so cleanup leaves in-flight token issuance alone.
 func (s *Store) CleanupSignIns(ctx context.Context) error {
+	const grace = 5 * time.Minute
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Browser sessions expire independently of app sign-ins.
+		if err := tx.Exec(`DELETE FROM oidc_sessions WHERE id_hash IN (
+				SELECT id_hash FROM oidc_sessions WHERE expires_at <= now()
+				LIMIT 1000 FOR UPDATE SKIP LOCKED)`).Error; err != nil {
+			return err
+		}
+
+		// A code issued near the browser deadline can outlive the request.
+		// Leave staged exchanges to the sign-in cleanup below.
+		if err := tx.Exec(`DELETE FROM oidc_auth_requests WHERE id IN (
+				SELECT r.id FROM oidc_auth_requests r
+				WHERE r.created_at <= now() - ? * interval '1 second'
+				  AND (r.code_expires_at IS NULL OR r.code_expires_at <= now() - ? * interval '1 second')
+				  AND NOT EXISTS (SELECT FROM oidc_sign_ins g WHERE g.request_id = r.id AND g.state = 'issuing')
+				LIMIT 1000 FOR UPDATE OF r SKIP LOCKED)`,
+			(AuthRequestLifetime + grace).Seconds(), grace.Seconds()).Error; err != nil {
+			return err
+		}
+
 		if err := tx.Exec(`DELETE FROM oidc_access_tokens WHERE jti IN (
 				SELECT jti FROM oidc_access_tokens WHERE expires_at <= now()
 				ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED)`).Error; err != nil {
@@ -22,10 +43,13 @@ func (s *Store) CleanupSignIns(ctx context.Context) error {
 
 		var ids []string
 		if err := tx.Raw(`SELECT id FROM oidc_sign_ins
-			WHERE (state = 'issuing' AND created_at < now() - interval '5 minutes')
+			WHERE (state = 'issuing' AND created_at < now() - ? * interval '1 second')
 			   OR (state = 'issued' AND retain_until <= now())
-			ORDER BY retain_until, id LIMIT 100`).Scan(&ids).Error; err != nil || len(ids) == 0 {
+			ORDER BY retain_until, id LIMIT 100`, grace.Seconds()).Scan(&ids).Error; err != nil {
 			return err
+		}
+		if len(ids) == 0 {
+			return cleanupLegacyFamilies(tx)
 		}
 
 		// Follow the same pending request -> family -> sign-in order as replay.
@@ -49,6 +73,26 @@ func (s *Store) CleanupSignIns(ctx context.Context) error {
 				return err
 			}
 		}
-		return nil
+		return cleanupLegacyFamilies(tx)
 	})
+}
+
+// Families predating sign-in tracking have no retain_until. Keep their hashes
+// until absolute expiry, then drain them before deleting the cascading parent.
+// Run last so we never hold legacy locks while waiting on tracked families
+// that logout may already have locked.
+func cleanupLegacyFamilies(tx *gorm.DB) error {
+	var ids []string
+	if err := tx.Raw(`SELECT id FROM oidc_refresh_families
+		WHERE sign_in_id IS NULL AND expires_at <= now()
+		LIMIT 100 FOR UPDATE SKIP LOCKED`).Scan(&ids).Error; err != nil || len(ids) == 0 {
+		return err
+	}
+	if err := tx.Exec(`DELETE FROM oidc_refresh_tokens WHERE token_hash IN (
+		SELECT token_hash FROM oidc_refresh_tokens WHERE family_id IN ?
+		LIMIT 1000 FOR UPDATE SKIP LOCKED)`, ids).Error; err != nil {
+		return err
+	}
+	return tx.Exec(`DELETE FROM oidc_refresh_families f WHERE f.id IN ?
+		AND NOT EXISTS (SELECT FROM oidc_refresh_tokens WHERE family_id = f.id)`, ids).Error
 }

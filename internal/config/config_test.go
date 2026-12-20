@@ -15,7 +15,8 @@ func TestValidateNamesEveryMissingVariable(t *testing.T) {
 
 func validConfig() *Config {
 	return &Config{
-		DatabaseURL: "postgres://x", ServiceSecret: "s", PublicPort: "8000", InternalPort: "8001",
+		OAuthRateLimit: 60,
+		DatabaseURL:    "postgres://x", ServiceSecret: "s", PublicPort: "8000", InternalPort: "8001",
 		InternalOrigin: "http://127.0.0.1:8011",
 		Issuer:         "http://127.0.0.1:8010", GoogleClientID: "google", GoogleClientSecret: "secret",
 		GoogleRedirectURI:   "http://127.0.0.1:8010/auth/callback",
@@ -23,6 +24,19 @@ func validConfig() *Config {
 		CryptoKeyBase64:     base64.StdEncoding.EncodeToString(make([]byte, 32)),
 		ClientsJSON:         `[{"id":"app","secret":"secret","redirect_uris":["http://127.0.0.1:8012/callback"]}]`,
 	}
+}
+
+func TestOAuthRateLimit(t *testing.T) {
+	c := validConfig()
+	for _, value := range []string{"", "0", "-1", "invalid", "1001"} {
+		t.Setenv("OAUTH_RATE_LIMIT_REQUESTS", value)
+		c.OAuthRateLimit = Load().OAuthRateLimit
+		assert.ErrorContains(t, c.Validate(), "OAUTH_RATE_LIMIT_REQUESTS")
+	}
+	t.Setenv("OAUTH_RATE_LIMIT_REQUESTS", "5")
+	c.OAuthRateLimit = Load().OAuthRateLimit
+	assert.Equal(t, 5, c.OAuthRateLimit)
+	assert.NoError(t, c.Validate())
 }
 
 func TestInternalOrigin(t *testing.T) {

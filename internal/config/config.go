@@ -37,8 +37,10 @@ type Config struct {
 	// DatabaseURL is a Postgres connection string, e.g.
 	// postgres://identity:identity@127.0.0.1:5437/identity?sslmode=disable.
 	DatabaseURL string
-	// RedisURL optionally enables shared access-token status caching.
-	RedisURL string
+	// RedisURL optionally shares access-token status and sign-in limits across replicas.
+	RedisURL         string
+	TrustedProxyHost string
+	OAuthRateLimit   int
 
 	// ServiceSecret is the shared secret callers of the internal API send as X-Service-Secret.
 	ServiceSecret       string
@@ -57,12 +59,16 @@ type Config struct {
 // local .env without replacing existing variables. Defaults apply only when
 // a variable is absent, so local ports can override the image's 8000/8001.
 func Load() *Config {
+	// Invalid numbers become zero or overflow the allowed range. Validate rejects both.
+	limit, _ := strconv.Atoi(getEnv("OAUTH_RATE_LIMIT_REQUESTS", "60"))
 	return &Config{
 		Host:                getEnv("HOST", ""),
 		PublicPort:          getEnv("PUBLIC_PORT", "8000"),
 		InternalPort:        getEnv("INTERNAL_PORT", "8001"),
 		DatabaseURL:         getEnv("DATABASE_URL", ""),
 		RedisURL:            getEnv("REDIS_URL", ""),
+		TrustedProxyHost:    getEnv("TRUSTED_PROXY_HOST", ""),
+		OAuthRateLimit:      limit,
 		ServiceSecret:       getEnv("IDENTITY_SERVICE_SECRET", ""),
 		Issuer:              getEnv("OIDC_ISSUER", ""),
 		InternalOrigin:      getEnv("OIDC_INTERNAL_ORIGIN", ""),
@@ -134,6 +140,9 @@ func (c *Config) Validate() error {
 	}
 	if _, err := c.RedisOptions(); err != nil {
 		return err
+	}
+	if c.OAuthRateLimit < 1 || c.OAuthRateLimit > 1000 {
+		return fmt.Errorf("OAUTH_RATE_LIMIT_REQUESTS must be between 1 and 1000")
 	}
 	issuer, ok := oidcOrigin(c.Issuer)
 	if !ok || (issuer.Scheme == "http" && issuer.Hostname() != "localhost" && issuer.Hostname() != "127.0.0.1") {

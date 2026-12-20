@@ -60,6 +60,7 @@ func (k publicKey) Key() any { return &k.private.PublicKey }
 type Store struct {
 	db      *gorm.DB
 	cache   *redis.Client
+	signIns signInLimits
 	clients map[string]client
 	key     signingKey
 }
@@ -82,6 +83,7 @@ func NewStore(db *gorm.DB, cfg *config.Config) (*Store, [32]byte, error) {
 		clients[c.ID] = client{Client: c, dev: strings.HasPrefix(cfg.Issuer, "http://")}
 	}
 	store := &Store{db: db, clients: clients, key: key}
+	store.signIns.limit = cfg.OAuthRateLimit
 	options, err := cfg.RedisOptions()
 	if err != nil {
 		return nil, cryptoKey, err

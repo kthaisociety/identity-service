@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -19,8 +21,32 @@ var (
 	ErrLogoutSessionMismatch = errors.New("logout session does not match")
 )
 
+// Maximum byte sizes for /authorize inputs. Unauthenticated callers reach
+// /authorize and insert rows into oidc_auth_requests, so the raw query is
+// bounded before ZITADEL parses it and each persisted parameter is bounded
+// before database insertion.
+const (
+	// MaxAuthorizeRawQueryBytes caps the raw URL query string before parsing
+	// (8 KiB, above RFC 9110's 8000-octet minimum target recommendation).
+	MaxAuthorizeRawQueryBytes = 8 << 10
+	// MaxAuthorizeStateBytes caps opaque app state (2 KiB).
+	MaxAuthorizeStateBytes = 2 << 10
+	// MaxAuthorizeNonceBytes caps OIDC nonce values (256 bytes).
+	MaxAuthorizeNonceBytes = 256
+	// MaxAuthorizeRedirectURIBytes caps redirect_uri (2 KiB).
+	MaxAuthorizeRedirectURIBytes = 2 << 10
+	// MaxAuthorizeClientIDBytes caps client_id (256 bytes).
+	MaxAuthorizeClientIDBytes = 256
+	// MaxAuthorizeScopeBytes caps the decoded scope parameter (512 bytes).
+	MaxAuthorizeScopeBytes = 512
+	// MaxAuthorizeCodeChallengeBytes caps PKCE code_challenge (128 bytes;
+	// S256 challenges are 43 bytes and RFC 7636 verifiers cap at 128).
+	MaxAuthorizeCodeChallengeBytes = 128
+)
+
 type browserBindingKey struct{}
 type authRequestIDKey struct{}
+type oversizedAuthorizeParamKey struct{}
 type authRequestHooksKey struct{}
 
 // AuthRequestHooks lets the HTTP layer handle request cookie changes and
@@ -67,6 +93,65 @@ func WithAuthRequestID(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, authRequestIDKey{}, id)
 }
 
+// WithOversizedAuthorizeParam marks a request whose /authorize query contained
+// an oversized redirectable parameter (nonce, scope, or code_challenge) across
+// duplicates, case-folded names, or ZITADEL-stripped scopes.
+func WithOversizedAuthorizeParam(ctx context.Context) context.Context {
+	return context.WithValue(ctx, oversizedAuthorizeParamKey{}, true)
+}
+
+// CheckAuthorizeQuery enforces the raw query limit before ZITADEL parses the
+// request. It rejects malformed queries and oversized client_id, redirect_uri,
+// or state values directly so ZITADEL never redirects on an invalid
+// client/redirect or echoes an oversized state in an error redirect. It returns
+// oversized=true when a redirectable parameter (nonce, scope, or code_challenge)
+// exceeded its limit so CreateAuthRequest rejects it after redirect validation.
+func CheckAuthorizeQuery(rawQuery string) (oversized bool, status int, category string) {
+	if len(rawQuery) > MaxAuthorizeRawQueryBytes {
+		return false, http.StatusRequestURITooLong, "authorization_query_too_long"
+	}
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return false, http.StatusBadRequest, "authorization_query_invalid"
+	}
+	for name, values := range query {
+		limit, nonRedirectable, ok := authorizeParamLimit(name)
+		if !ok {
+			continue
+		}
+		for _, value := range values {
+			if len(value) > limit {
+				if nonRedirectable {
+					return false, http.StatusBadRequest, "authorization_parameter_too_long"
+				}
+				oversized = true
+			}
+		}
+	}
+	return oversized, 0, ""
+}
+
+// authorizeParamLimit uses strings.EqualFold to match zitadel/schema's
+// case-insensitive struct-tag lookup, including Unicode case folding.
+func authorizeParamLimit(name string) (limit int, nonRedirectable bool, ok bool) {
+	switch {
+	case strings.EqualFold(name, "client_id"):
+		return MaxAuthorizeClientIDBytes, true, true
+	case strings.EqualFold(name, "redirect_uri"):
+		return MaxAuthorizeRedirectURIBytes, true, true
+	case strings.EqualFold(name, "state"):
+		return MaxAuthorizeStateBytes, true, true
+	case strings.EqualFold(name, "nonce"):
+		return MaxAuthorizeNonceBytes, false, true
+	case strings.EqualFold(name, "scope"):
+		return MaxAuthorizeScopeBytes, false, true
+	case strings.EqualFold(name, "code_challenge"):
+		return MaxAuthorizeCodeChallengeBytes, false, true
+	default:
+		return 0, false, false
+	}
+}
+
 func browserHashFromContext(ctx context.Context) (string, error) {
 	value, ok := ctx.Value(browserBindingKey{}).(string)
 	if !ok || value == "" {
@@ -80,7 +165,7 @@ func browserHashFromContext(ctx context.Context) (string, error) {
 // the parsed values before inserting its pending state for /login.
 func (s *Store) CreateAuthRequest(ctx context.Context, incoming *oidc.AuthRequest, userID string) (op.AuthRequest, error) {
 	hooks := authRequestHooks(ctx)
-	if category, err := validateAuthorizationRequest(incoming); err != nil {
+	if category, err := validateAuthorizationRequest(ctx, incoming); err != nil {
 		if hooks.Rejected != nil {
 			hooks.Rejected(category)
 		}
@@ -110,7 +195,13 @@ func (s *Store) CreateAuthRequest(ctx context.Context, incoming *oidc.AuthReques
 	return a, nil
 }
 
-func validateAuthorizationRequest(request *oidc.AuthRequest) (string, error) {
+func validateAuthorizationRequest(ctx context.Context, request *oidc.AuthRequest) (string, error) {
+	if request == nil {
+		return "authorization_failed", oidc.ErrInvalidRequestRedirectURI().WithDescription("authorization request is missing")
+	}
+	if err := validateAuthorizationLimits(ctx, request); err != nil {
+		return "authorization_parameter_too_long", err
+	}
 	if len(request.Prompt) > 0 || request.MaxAge != nil {
 		return "authorization_unsupported", oidc.ErrInvalidRequest().WithDescription("prompt and max_age are not supported")
 	}
@@ -121,6 +212,24 @@ func validateAuthorizationRequest(request *oidc.AuthRequest) (string, error) {
 		return "authorization_unsupported", oidc.ErrInvalidRequest().WithDescription("response_mode is not supported")
 	}
 	return "", nil
+}
+
+func validateAuthorizationLimits(ctx context.Context, request *oidc.AuthRequest) error {
+	// Reject oversized client_id, redirect_uri, or state without redirecting so
+	// an invalid client/redirect cannot redirect and oversized state is never echoed.
+	if len(request.ClientID) > MaxAuthorizeClientIDBytes ||
+		len(request.RedirectURI) > MaxAuthorizeRedirectURIBytes ||
+		len(request.State) > MaxAuthorizeStateBytes {
+		return oidc.ErrInvalidRequestRedirectURI().WithDescription("authorization parameter exceeds maximum length")
+	}
+	oversized, _ := ctx.Value(oversizedAuthorizeParamKey{}).(bool)
+	if oversized ||
+		len(request.Nonce) > MaxAuthorizeNonceBytes ||
+		len(strings.Join(request.Scopes, " ")) > MaxAuthorizeScopeBytes ||
+		len(request.CodeChallenge) > MaxAuthorizeCodeChallengeBytes {
+		return oidc.ErrInvalidRequest().WithDescription("authorization parameter exceeds maximum length")
+	}
+	return nil
 }
 
 // AuthRequestForBrowser loads a request only for the browser that started it.

@@ -234,7 +234,11 @@ func (s *Store) RevokeToken(ctx context.Context, tokenIDOrValue, userID, clientI
 			return err
 		}
 		var family refreshFamily
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&family, "id = ?", token.FamilyID).Error; err != nil {
+		err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&family, "id = ?", token.FamilyID).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil // Cleanup removed the expired family after the token lookup.
+		}
+		if err != nil {
 			return err
 		}
 		if family.ClientID != clientID || family.RevokedAt != nil {

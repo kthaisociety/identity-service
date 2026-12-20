@@ -95,7 +95,9 @@ All from env ([PCR 0001](docs/pcr/0001-config-from-env.md)); see `.env.example`.
 | Variable | Secret | |
 |---|---|---|
 | `DATABASE_URL` | yes | Postgres connection string |
-| `REDIS_URL` | yes | optional private Redis connection URL for access-token status. Leave empty to use Postgres directly. |
+| `REDIS_URL` | yes | optional private Redis URL for access-token status and shared sign-in limits |
+| `TRUSTED_PROXY_HOST` | no | public reverse proxy hostname or IP. Empty trusts only the TCP peer |
+| `OAUTH_RATE_LIMIT_REQUESTS` | no | requests per IP per route in a rolling minute, default 60 (1–1000) |
 | `IDENTITY_SERVICE_SECRET` | yes | shared with callers of the `/v1` API |
 | `HOST`, `PUBLIC_PORT`, `INTERNAL_PORT` | no | default all interfaces, `8000`, `8001` |
 | `OIDC_ISSUER` | no | public HTTPS origin, or localhost HTTP for development |
@@ -113,6 +115,8 @@ at the token and revocation endpoints. The advertised scopes are `openid`, `emai
 
 The browser starts at `/authorize`, visits Google through `/login`, and returns to `/auth/callback`. The provider's
 `/authorize/callback` sends a one-use code to the app; its backend exchanges that code at `/oauth/token`.
+`/authorize` bounds the raw query (8 KiB) and decoded parameters (`state` and `redirect_uri` 2 KiB,
+`scope` 512 bytes, `nonce` and `client_id` 256 bytes, `code_challenge` 128 bytes) before storing a request.
 This prototype rejects `prompt` (including `prompt=none`) and `max_age` until forced reauthentication
 and silent login are implemented. Apps should request `offline_access` and have their backend renew tokens
 at `/oauth/token` with `grant_type=refresh_token`, rather than use silent iframe renewal.
@@ -123,6 +127,20 @@ chain. Serialize code exchanges and refreshes per session. Redeem a code once wi
 If the exchange outcome is uncertain, restart sign-in. A validated duplicate revokes the associated
 sign-in even after the first minute. On a retryable refresh 5xx keep the refresh token.
 On `invalid_grant` end that session.
+
+### Sign-in rate limits
+
+`GET /authorize` and `GET /login` have separate limits. Excess attempts receive HTTP 429 with
+`Retry-After` in seconds and `Cache-Control: no-store`. They do not extend the wait.
+Redis shares the windows across replicas. Without Redis each replica uses its own bounded
+in-memory windows, including during outages ([ADR 0012](docs/adr/0012-sign-in-rate-limits.md)).
+If configured Redis fails, each replica logs a fallback warning at most once per minute.
+
+Behind Traefik, set `TRUSTED_PROXY_HOST` to the proxy hostname (e.g. `dokploy-traefik`).
+Identity resolves it at startup and stops if resolution fails. Restart if those addresses change.
+Verify on staging that the resolved addresses match the actual TCP peers and that Traefik
+sets or appends the visitor address in `X-Forwarded-For`. Otherwise visitors can share the
+proxy's limit. Users behind the same NAT also share a limit.
 
 The identity browser session lasts 12 hours. On logout, the app backend uses its saved ID token as the
 logout hint, revokes its refresh token at `/revoke`, and clears its own session. It then sends the browser to `/end_session` with
@@ -184,10 +202,22 @@ failure falls back to Postgres. Both `/health` routes continue to check Postgres
 Monitor Redis connectivity, status latency, 503s, cache invalidation failures and cleanup errors.
 Measure staging traffic before changing either lifetime.
 
-Identity runs one bounded cleanup batch per minute. Unfinished issuance is eligible after five
-minutes, beyond the 30-second exchange deadline. Sign-ins remain for one day after the last
-access or absolute refresh expiry, whichever is later. Staging sessions predating tracking
-must sign in again. Stop rollout if production clients rely on untracked tokens.
+### Sign-in cleanup
+
+Each Identity replica runs one bounded cleanup batch per minute. It removes up to 1,000 expired
+browser sessions and 1,000 abandoned authorization requests, skipping locked rows for a later run.
+Abandoned requests become eligible five minutes after both the ten-minute request lifetime
+and any issued code have expired. This grace period does not extend either deadline.
+
+Once token issuance starts, cleanup handles the request with its sign-in. Unfinished issuance
+is eligible after five minutes, beyond the 30-second exchange deadline. Access IDs can be removed
+at expiry. Issued sign-ins remain for one day after the last access or absolute refresh expiry,
+whichever is later.
+
+Legacy refresh families without a sign-in become eligible at their absolute expiry. Each batch
+skips locked families and removes up to 1,000 legacy token hashes and 100 empty expired families.
+Staging sessions predating tracking must sign in again. Stop rollout if production clients rely
+on untracked tokens.
 
 ## Delivery
 

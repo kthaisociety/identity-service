@@ -7,9 +7,12 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -29,11 +32,12 @@ type oidcProvider interface {
 // Provider runs OIDC with apps; AuthStore holds KTHAIS state; Google verifies the person;
 // AuthCallbackURL returns to that protocol after login; Issuer is identity's configured public origin.
 type Deps struct {
-	PingDB        func(ctx context.Context) error
-	ServiceSecret string
-	Provider      oidcProvider
-	AuthStore     *oidcprovider.Store
-	Google        interface {
+	PingDB         func(ctx context.Context) error
+	ServiceSecret  string
+	TrustedProxies []string
+	Provider       oidcProvider
+	AuthStore      *oidcprovider.Store
+	Google         interface {
 		AuthURL(string) string
 		Exchange(context.Context, string) (googleauth.Identity, error)
 	}
@@ -46,12 +50,23 @@ type Deps struct {
 // our handlers identify the user through an existing session or Google.
 func NewPublicRouter(d Deps) *gin.Engine {
 	r := gin.New()
+	// Trust only the proxy addresses resolved at startup. nil uses the TCP peer.
+	if err := r.SetTrustedProxies(d.TrustedProxies); err != nil {
+		panic("invalid trusted proxy address")
+	}
+	r.RemoteIPHeaders = []string{"X-Forwarded-For"}
 	// Request URLs and headers can contain codes or credentials.
 	r.Use(failureLogging("public"), safeRecovery())
 
 	r.GET("/health", health(d.PingDB))
 	if d.Provider != nil {
-		r.GET("/authorize", func(c *gin.Context) {
+		limit := signInRateLimit(d.AuthStore)
+		r.GET("/authorize", limit, func(c *gin.Context) {
+			oversized, status, category := oidcprovider.CheckAuthorizeQuery(c.Request.URL.RawQuery)
+			if status != 0 {
+				reject(c, status, category)
+				return
+			}
 			// A separate cookie name for each request lets two first-time tabs
 			// keep their bindings even when both /authorize calls arrive at once.
 			requestID := uuid.NewString()
@@ -62,6 +77,9 @@ func NewPublicRouter(d Deps) *gin.Engine {
 			}
 			ctx := oidcprovider.WithBrowserBinding(c.Request.Context(), browserValue)
 			ctx = oidcprovider.WithAuthRequestID(ctx, requestID)
+			if oversized {
+				ctx = oidcprovider.WithOversizedAuthorizeParam(ctx)
+			}
 			ctx = oidcprovider.WithAuthRequestHooks(ctx, oidcprovider.AuthRequestHooks{
 				Created: func() {
 					http.SetCookie(c.Writer, identityCookie(d, browserCookieName(d, requestID), browserValue, "/", int(oidcprovider.AuthRequestLifetime.Seconds())))
@@ -73,7 +91,7 @@ func NewPublicRouter(d Deps) *gin.Engine {
 			// success it redirects the browser to /login?authRequestID=...
 			d.Provider.ServeHTTP(c.Writer, c.Request)
 		})
-		r.GET("/login", login(d))
+		r.GET("/login", limit, login(d))
 		r.GET("/auth/callback", googleCallback(d))
 		r.GET("/authorize/callback", func(c *gin.Context) {
 			id := c.Query("id")
@@ -133,6 +151,19 @@ func browserCookieName(d Deps, requestID string) string {
 		return "__Host-" + name
 	}
 	return name
+}
+
+// Count attempts before either handler can write state or redirect the browser.
+func signInRateLimit(store *oidcprovider.Store) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ip := net.ParseIP(c.ClientIP()).String()
+		wait := store.SignInRetryAfter(c.Request.Context(), c.FullPath(), ip)
+		if wait > 0 {
+			c.Header("Cache-Control", "no-store")
+			c.Header("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
+			reject(c, http.StatusTooManyRequests, "sign_in_rate_limited")
+		}
+	}
 }
 
 // markFailure records only a fixed category. The middleware emits the event

@@ -39,6 +39,16 @@ func main() {
 	if err := cfg.Validate(); err != nil {
 		log.Fatal(err)
 	}
+	var proxies []string
+	if cfg.TrustedProxyHost != "" {
+		ips, err := net.LookupIP(cfg.TrustedProxyHost)
+		if err != nil || len(ips) == 0 {
+			log.Fatal("cannot resolve TRUSTED_PROXY_HOST")
+		}
+		for _, ip := range ips {
+			proxies = append(proxies, ip.String())
+		}
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -71,6 +81,7 @@ func main() {
 		PingDB: func(ctx context.Context) error { return database.Ping(ctx, db) },
 		// Only the internal router uses this secret for /v1 requests.
 		ServiceSecret:   cfg.ServiceSecret,
+		TrustedProxies:  proxies,
 		Provider:        provider,
 		AuthStore:       store,
 		Google:          google,

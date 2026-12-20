@@ -175,6 +175,7 @@ func TestAccessStatusFallsBackToPostgres(t *testing.T) {
 		requireTokenCacheHeaders(t, w)
 		return w.Body.String()
 	}
+	server.FlushAll() // Clear the sign-in rate limits before checking the status cache.
 	require.JSONEq(t, `{"revoked":false}`, check())
 	require.NotEmpty(t, server.Keys())
 	server.Close()
