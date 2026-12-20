@@ -596,6 +596,37 @@ func TestRevokingUsedRefreshThroughEndpointEndsItsChain(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, p.refresh(body.RefreshToken, "app", "secret").Code)
 }
 
+func TestRevokeDuringFamilyCleanup(t *testing.T) {
+	p := newPrototype(t)
+	_, tokens := p.issueLogoutTokens(t)
+	for _, query := range []string{
+		"UPDATE oidc_access_tokens SET expires_at = now() - interval '2 days'",
+		"UPDATE oidc_refresh_tokens SET expires_at = now() - interval '2 days'",
+		"UPDATE oidc_refresh_families SET expires_at = now() - interval '2 days'",
+		"UPDATE oidc_sign_ins SET retain_until = now() - interval '1 day'",
+	} {
+		require.NoError(t, p.db.Exec(query).Error)
+	}
+
+	// Run cleanup on another connection after the token read but before
+	// RevokeToken locks the family. No timing assumptions or sleeps.
+	store := p.provider.Storage().(*oidcprovider.Store)
+	cleaned := false
+	require.NoError(t, p.db.Callback().Query().Before("gorm:query").Register("test:cleanup_before_family_lock", func(tx *gorm.DB) {
+		if tx.Statement.Table == "oidc_refresh_families" && !cleaned {
+			cleaned = true
+			require.NoError(t, store.CleanupSignIns(t.Context()))
+		}
+	}))
+	form := url.Values{"token": {tokens.RefreshToken}, "token_type_hint": {"refresh_token"}}
+	w := p.request(http.MethodPost, "/revoke", form, nil, "app", "secret")
+	require.True(t, cleaned)
+	var remaining int64
+	require.NoError(t, p.db.Table("oidc_refresh_families").Count(&remaining).Error)
+	require.Zero(t, remaining)
+	require.Equal(t, http.StatusOK, w.Code)
+}
+
 func TestRevocationStorageFailureCanBeRetried(t *testing.T) {
 	p := newPrototype(t)
 	_, tokens := p.issueLogoutTokens(t)
