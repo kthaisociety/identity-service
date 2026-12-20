@@ -33,6 +33,7 @@ func testStoreConfig(t *testing.T) *config.Config {
 	require.NoError(t, err)
 	pemKey := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: mustPKCS8(t, key)})
 	return &config.Config{
+		OAuthRateLimit:      60,
 		SigningKeyPEMBase64: base64.StdEncoding.EncodeToString(pemKey),
 		CryptoKeyBase64:     base64.StdEncoding.EncodeToString(make([]byte, 32)),
 		Clients:             []config.Client{{ID: "app", Secret: "secret", RedirectURIs: []string{"http://127.0.0.1:8012/callback"}}},
