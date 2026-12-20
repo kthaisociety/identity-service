@@ -74,6 +74,17 @@ func newPrototypeWithIssuer(t *testing.T, issuer string) *prototype {
 }
 
 func newPrototypeWithCache(t *testing.T, issuer, redisURL string) *prototype {
+	appRedirectURI := "http://127.0.0.1:8012/callback"
+	if strings.HasPrefix(issuer, "https://") {
+		appRedirectURI = "https://app.example/callback"
+	}
+	return newPrototypeWithClients(t, issuer, redisURL, []config.Client{
+		{ID: "app", Secret: "secret", RedirectURIs: []string{appRedirectURI}, PostLogoutRedirectURIs: []string{"http://127.0.0.1:8012/"}},
+		{ID: "other", Secret: "other-secret", RedirectURIs: []string{"http://127.0.0.1:8013/callback"}},
+	})
+}
+
+func newPrototypeWithClients(t *testing.T, issuer, redisURL string, clients []config.Client) *prototype {
 	t.Helper()
 	ginTestMode()
 	db := databasetest.Open(t)
@@ -81,20 +92,13 @@ func newPrototypeWithCache(t *testing.T, issuer, redisURL string) *prototype {
 	require.NoError(t, err)
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	require.NoError(t, err)
-	appRedirectURI := "http://127.0.0.1:8012/callback"
-	if strings.HasPrefix(issuer, "https://") {
-		appRedirectURI = "https://app.example/callback"
-	}
 	cfg := &config.Config{
 		RedisURL:            redisURL,
 		Issuer:              issuer,
 		InternalOrigin:      internalOrigin,
 		SigningKeyPEMBase64: base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
 		CryptoKeyBase64:     base64.StdEncoding.EncodeToString(make([]byte, 32)),
-		Clients: []config.Client{
-			{ID: "app", Secret: "secret", RedirectURIs: []string{appRedirectURI}, PostLogoutRedirectURIs: []string{"http://127.0.0.1:8012/"}},
-			{ID: "other", Secret: "other-secret", RedirectURIs: []string{"http://127.0.0.1:8013/callback"}},
-		},
+		Clients:             clients,
 	}
 	store, encryptionKey, err := oidcprovider.NewStore(db, cfg)
 	require.NoError(t, err)
@@ -175,6 +179,11 @@ func authorizationQuery() (url.Values, string) {
 func (p *prototype) authorize(t *testing.T) (string, string) {
 	t.Helper()
 	query, verifier := authorizationQuery()
+	return p.authorizeWithQuery(t, query), verifier
+}
+
+func (p *prototype) authorizeWithQuery(t *testing.T, query url.Values) string {
+	t.Helper()
 	w := p.request(http.MethodGet, "/authorize?"+query.Encode(), nil, nil, "", "")
 	require.Equal(t, http.StatusFound, w.Code, w.Body.String())
 	var binding *http.Cookie
@@ -187,7 +196,23 @@ func (p *prototype) authorize(t *testing.T) (string, string) {
 	require.True(t, binding.HttpOnly)
 	require.Equal(t, "/", binding.Path)
 	p.browserCookie = binding
-	return pathFromLocation(t, w), verifier
+	return pathFromLocation(t, w)
+}
+
+func (p *prototype) signInWithQuery(t *testing.T, query url.Values) *url.URL {
+	t.Helper()
+	loginPath := p.authorizeWithQuery(t, query)
+	login := p.request(http.MethodGet, loginPath, nil, nil, "", "")
+	require.Equal(t, http.StatusFound, login.Code)
+	googleURL, err := url.Parse(login.Header().Get("Location"))
+	require.NoError(t, err)
+	callback := p.request(http.MethodGet, "/auth/callback?state="+url.QueryEscape(googleURL.Query().Get("state"))+"&code=valid", nil, nil, "", "")
+	require.Equal(t, http.StatusFound, callback.Code, callback.Body.String())
+	issued := p.request(http.MethodGet, pathFromLocation(t, callback), nil, nil, "", "")
+	require.Equal(t, http.StatusFound, issued.Code, issued.Body.String())
+	appURL, err := url.Parse(issued.Header().Get("Location"))
+	require.NoError(t, err)
+	return appURL
 }
 
 func (p *prototype) beginGoogle(t *testing.T) (string, *http.Cookie, string) {
@@ -451,24 +476,7 @@ func TestAuthorizationWithoutOfflineAccessDoesNotIssueRefreshToken(t *testing.T)
 	p := newPrototype(t)
 	query, verifier := authorizationQuery()
 	query.Set("scope", "openid email")
-	started := p.request(http.MethodGet, "/authorize?"+query.Encode(), nil, nil, "", "")
-	require.Equal(t, http.StatusFound, started.Code, started.Body.String())
-	for _, cookie := range started.Result().Cookies() {
-		if strings.HasPrefix(cookie.Name, authBrowserCookie+"_") {
-			p.browserCookie = cookie
-		}
-	}
-	require.NotNil(t, p.browserCookie)
-	login := p.request(http.MethodGet, pathFromLocation(t, started), nil, nil, "", "")
-	require.Equal(t, http.StatusFound, login.Code)
-	googleURL, err := url.Parse(login.Header().Get("Location"))
-	require.NoError(t, err)
-	callback := p.request(http.MethodGet, "/auth/callback?state="+url.QueryEscape(googleURL.Query().Get("state"))+"&code=valid", nil, nil, "", "")
-	require.Equal(t, http.StatusFound, callback.Code, callback.Body.String())
-	issued := p.request(http.MethodGet, pathFromLocation(t, callback), nil, nil, "", "")
-	require.Equal(t, http.StatusFound, issued.Code, issued.Body.String())
-	appURL, err := url.Parse(issued.Header().Get("Location"))
-	require.NoError(t, err)
+	appURL := p.signInWithQuery(t, query)
 	tokens := p.exchange(appURL.Query().Get("code"), verifier, "app", "secret", "http://127.0.0.1:8012/callback")
 	require.Equal(t, http.StatusOK, tokens.Code, tokens.Body.String())
 	var body struct {

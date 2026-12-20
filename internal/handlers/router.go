@@ -52,6 +52,11 @@ func NewPublicRouter(d Deps) *gin.Engine {
 	r.GET("/health", health(d.PingDB))
 	if d.Provider != nil {
 		r.GET("/authorize", func(c *gin.Context) {
+			oversized, status, category := oidcprovider.CheckAuthorizeQuery(c.Request.URL.RawQuery)
+			if status != 0 {
+				reject(c, status, category)
+				return
+			}
 			// A separate cookie name for each request lets two first-time tabs
 			// keep their bindings even when both /authorize calls arrive at once.
 			requestID := uuid.NewString()
@@ -62,6 +67,9 @@ func NewPublicRouter(d Deps) *gin.Engine {
 			}
 			ctx := oidcprovider.WithBrowserBinding(c.Request.Context(), browserValue)
 			ctx = oidcprovider.WithAuthRequestID(ctx, requestID)
+			if oversized {
+				ctx = oidcprovider.WithOversizedAuthorizeParam(ctx)
+			}
 			ctx = oidcprovider.WithAuthRequestHooks(ctx, oidcprovider.AuthRequestHooks{
 				Created: func() {
 					http.SetCookie(c.Writer, identityCookie(d, browserCookieName(d, requestID), browserValue, "/", int(oidcprovider.AuthRequestLifetime.Seconds())))

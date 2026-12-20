@@ -113,6 +113,8 @@ at the token and revocation endpoints. The advertised scopes are `openid`, `emai
 
 The browser starts at `/authorize`, visits Google through `/login`, and returns to `/auth/callback`. The provider's
 `/authorize/callback` sends a one-use code to the app; its backend exchanges that code at `/oauth/token`.
+`/authorize` bounds the raw query (8 KiB) and decoded parameters (`state` and `redirect_uri` 2 KiB,
+`scope` 512 bytes, `nonce` and `client_id` 256 bytes, `code_challenge` 128 bytes) before storing a request.
 This prototype rejects `prompt` (including `prompt=none`) and `max_age` until forced reauthentication
 and silent login are implemented. Apps should request `offline_access` and have their backend renew tokens
 at `/oauth/token` with `grant_type=refresh_token`, rather than use silent iframe renewal.
