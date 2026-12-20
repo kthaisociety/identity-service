@@ -202,16 +202,22 @@ failure falls back to Postgres. Both `/health` routes continue to check Postgres
 Monitor Redis connectivity, status latency, 503s, cache invalidation failures and cleanup errors.
 Measure staging traffic before changing either lifetime.
 
+### Sign-in cleanup
+
 Each Identity replica runs one bounded cleanup batch per minute. It removes up to 1,000 expired
 browser sessions and 1,000 abandoned authorization requests, skipping locked rows for a later run.
 Abandoned requests become eligible five minutes after both the ten-minute request lifetime
 and any issued code have expired. This grace period does not extend either deadline.
-Requests in token issuance follow the sign-in cleanup rules. Unfinished issuance is eligible after five
-minutes, beyond the 30-second exchange deadline. Sign-ins remain for one day after the last
-access or absolute refresh expiry, whichever is later. Legacy refresh families without a sign-in
-become eligible at their absolute expiry. Each batch removes up to 1,000 legacy token hashes
-and up to 100 empty expired legacy families. Staging sessions predating tracking
-must sign in again. Stop rollout if production clients rely on untracked tokens.
+
+Once token issuance starts, cleanup handles the request with its sign-in. Unfinished issuance
+is eligible after five minutes, beyond the 30-second exchange deadline. Access IDs can be removed
+at expiry. Issued sign-ins remain for one day after the last access or absolute refresh expiry,
+whichever is later.
+
+Legacy refresh families without a sign-in become eligible at their absolute expiry. Each batch
+skips locked families and removes up to 1,000 legacy token hashes and 100 empty expired families.
+Staging sessions predating tracking must sign in again. Stop rollout if production clients rely
+on untracked tokens.
 
 ## Delivery
 

@@ -111,6 +111,17 @@ func TestCleanupLegacyRefreshFamilies(t *testing.T) {
 	var count int64
 	require.NoError(t, s.db.Model(&refreshToken{}).Where("client_id = 'expired'").Count(&count).Error)
 	require.EqualValues(t, 1, count)
+
+	// A lock on the family must also protect its last hash until a later batch.
+	tx := s.db.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec("SELECT id FROM oidc_refresh_families WHERE client_id = 'expired' FOR UPDATE").Error)
+	require.NoError(t, s.CleanupSignIns(ctx))
+	require.NoError(t, s.db.Model(&refreshToken{}).Where("client_id = 'expired'").Count(&count).Error)
+	require.EqualValues(t, 1, count)
+	require.NoError(t, tx.Commit().Error)
+
 	// Legacy cleanup must also run when the same batch cleans a staged sign-in.
 	staged, _ := claimCode(t, s)
 	_, _, _, err = s.CreateAccessAndRefreshTokens(ctx, staged, "")

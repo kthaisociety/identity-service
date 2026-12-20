@@ -7,9 +7,10 @@ import (
 	"gorm.io/gorm"
 )
 
-// CleanupSignIns runs one bounded batch. The token endpoint has a 30-second
-// deadline, so a five-minute-old issuing row cannot still be finalized.
-// Delete children in batches too: a family may contain many rotated hashes.
+// CleanupSignIns removes expired browser sessions, abandoned authorization
+// requests, expired access IDs, and eligible sign-ins and refresh families
+// in bounded batches. The five-minute grace exceeds the 30-second exchange
+// deadline so cleanup leaves in-flight token issuance alone.
 func (s *Store) CleanupSignIns(ctx context.Context) error {
 	const grace = 5 * time.Minute
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
