@@ -3,6 +3,7 @@ package handlers
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"github.com/kthaisociety/identity-service/internal/oidcprovider"
@@ -28,7 +29,10 @@ func TestPublicSignInLimits(t *testing.T) {
 		w := p.request(http.MethodGet, path, nil, nil, "", "")
 		require.Equal(t, http.StatusTooManyRequests, w.Code)
 		require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
-		require.NotEmpty(t, w.Header().Get("Retry-After"))
+		seconds, err := strconv.Atoi(w.Header().Get("Retry-After"))
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, seconds, 1)
+		require.LessOrEqual(t, seconds, 60)
 		require.Empty(t, w.Header().Get("Location"))
 		require.Empty(t, w.Result().Cookies())
 		requireFailureCategory(t, logs, "sign_in_rate_limited", ip, "app-state")
