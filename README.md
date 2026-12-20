@@ -147,10 +147,12 @@ This checks revocation for the authenticated app. It cannot verify a JWT.
 Coalesce simultaneous checks for the same session. Reads never extend a cached decision.
 An explicit revocation always wins. Apps must still clear their own session on logout.
 
-Identity also checks tracked access IDs at `/userinfo` and `/oauth/introspect`.
-`/userinfo` returns 403 when the provider's storage hook rejects an untracked or revoked ID
-or cannot load the required data. Introspection limits results to the authenticated client.
-Use the internal status endpoint for app session decisions.
+Identity also checks tracked access IDs at `/userinfo` and `/oauth/introspect`, rejecting
+revoked tokens and non-access tokens such as ID tokens. `/userinfo` returns 403 when the
+provider's storage hook rejects an untracked or revoked token or cannot load the required data.
+Introspection limits results to the authenticated client.
+Apps must never use `/userinfo` to authenticate API requests; verify access JWTs locally
+(including `aud`) and use the internal status endpoint for app session decisions.
 
 ### Operating the status endpoint
 
