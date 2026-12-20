@@ -202,7 +202,8 @@ failure falls back to Postgres. Both `/health` routes continue to check Postgres
 Monitor Redis connectivity, status latency, 503s, cache invalidation failures and cleanup errors.
 Measure staging traffic before changing either lifetime.
 
-Identity runs one bounded cleanup batch per minute. Unfinished issuance is eligible after five
+Each Identity replica runs one bounded cleanup batch per minute. It removes up to 1,000 expired
+browser sessions per batch, skipping locked rows for a later run. Unfinished issuance is eligible after five
 minutes, beyond the 30-second exchange deadline. Sign-ins remain for one day after the last
 access or absolute refresh expiry, whichever is later. Staging sessions predating tracking
 must sign in again. Stop rollout if production clients rely on untracked tokens.

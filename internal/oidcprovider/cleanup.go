@@ -14,6 +14,13 @@ func (s *Store) CleanupSignIns(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Browser sessions expire independently of app sign-ins.
+		if err := tx.Exec(`DELETE FROM oidc_sessions WHERE id_hash IN (
+				SELECT id_hash FROM oidc_sessions WHERE expires_at <= now()
+				LIMIT 1000 FOR UPDATE SKIP LOCKED)`).Error; err != nil {
+			return err
+		}
+
 		if err := tx.Exec(`DELETE FROM oidc_access_tokens WHERE jti IN (
 				SELECT jti FROM oidc_access_tokens WHERE expires_at <= now()
 				ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED)`).Error; err != nil {
