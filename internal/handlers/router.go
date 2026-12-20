@@ -21,6 +21,7 @@ import (
 type oidcProvider interface {
 	http.Handler
 	op.SessionEnder
+	op.Configuration
 }
 
 // Deps holds the services used by the public and internal routers.
@@ -92,16 +93,25 @@ func NewPublicRouter(d Deps) *gin.Engine {
 
 		r.GET("/end_session", endSession(d))
 		r.POST("/end_session", endSession(d))
-		r.Any("/oauth/token", withTokenCachePolicy(postOnly(tokenEndpoint(d.Provider))))
-		r.Any("/revoke", postOnly(gin.WrapH(d.Provider)))
-		// These OIDC routes need no identity handler logic; Gin passes each
-		// request to the provider's handler for that path.
-		for _, path := range []string{
-			"/.well-known/openid-configuration",
-			"/keys", "/userinfo", "/oauth/introspect",
-		} {
-			r.Any(path, gin.WrapH(d.Provider))
+		r.Any("/keys", gin.WrapH(d.Provider))
+		discovery := func(c *gin.Context) {
+			ctx := op.ContextWithIssuer(c.Request.Context(), d.Provider.IssuerFromRequest(c.Request))
+			metadata := op.CreateDiscoveryConfig(ctx, d.Provider, d.Provider.Storage())
+			// ZITADEL advertises introspection even when neither listener mounts it.
+			metadata.IntrospectionEndpoint = ""
+			metadata.IntrospectionEndpointAuthMethodsSupported = nil
+			metadata.IntrospectionEndpointAuthSigningAlgValuesSupported = nil
+			c.Header("Access-Control-Allow-Origin", "*")
+			// HEAD returns the same headers without a body; op.Discover always encodes JSON.
+			if c.Request.Method == http.MethodHead {
+				c.Header("Content-Type", "application/json")
+				c.Status(http.StatusOK)
+				return
+			}
+			op.Discover(c.Writer, metadata)
 		}
+		r.GET("/.well-known/openid-configuration", discovery)
+		r.HEAD("/.well-known/openid-configuration", discovery)
 		r.GET("/signed-out", func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	}
 
@@ -394,6 +404,13 @@ func NewInternalRouter(d Deps) *gin.Engine {
 	r.Use(failureLogging("internal"), safeRecovery())
 
 	r.GET("/health", health(d.PingDB))
+
+	// App backends use OIDC authentication on these routes (ADR 0011).
+	if d.Provider != nil {
+		r.Any("/oauth/token", withTokenCachePolicy(postOnly(tokenEndpoint(d.Provider))))
+		r.Any("/revoke", postOnly(gin.WrapH(d.Provider)))
+		r.Any("/userinfo", gin.WrapH(d.Provider))
+	}
 
 	// Every route attached to v1 is protected by the requireServiceSecret middleware.
 	v1 := r.Group("/v1", tokenCacheHeaders, requireServiceSecret(d.ServiceSecret))

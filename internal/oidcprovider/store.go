@@ -234,23 +234,15 @@ func (s *Store) SetUserinfoFromScopes(ctx context.Context, info *oidc.UserInfo, 
 // not distinguish ID tokens from access tokens. activeToken enforces both
 // revocation and token type by requiring an active row in oidc_access_tokens.
 func (s *Store) SetUserinfoFromToken(ctx context.Context, info *oidc.UserInfo, jti, subject, _ string) error {
-	if !s.activeToken(ctx, jti, subject, "") || s.userInfo(ctx, info, subject) != nil {
+	if !s.activeToken(ctx, jti, subject) || s.userInfo(ctx, info, subject) != nil {
 		return oidc.ErrInvalidGrant()
 	}
 	return nil
 }
 
-// SetIntrospectionFromToken supplies claims for /oauth/introspect.
-func (s *Store) SetIntrospectionFromToken(ctx context.Context, result *oidc.IntrospectionResponse, jti, subject, client string) error {
-	if client == "" || !s.activeToken(ctx, jti, subject, client) {
-		return oidc.ErrInvalidGrant()
-	}
-	info := new(oidc.UserInfo)
-	if err := s.userInfo(ctx, info, subject); err != nil {
-		return err
-	}
-	result.SetUserInfo(info)
-	return nil
+// SetIntrospectionFromToken is required by op.Storage. Introspection is disabled.
+func (s *Store) SetIntrospectionFromToken(context.Context, *oidc.IntrospectionResponse, string, string, string) error {
+	return oidc.ErrInvalidGrant()
 }
 
 // GetPrivateClaimsFromScopes puts the current email and roles into JWT claims

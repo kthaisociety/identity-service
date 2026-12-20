@@ -53,12 +53,12 @@ func TestCodeExpiryAndReplayWindow(t *testing.T) {
 	require.Equal(t, 400, w.Code)
 	require.Contains(t, w.Body.String(), "invalid_grant")
 	require.NotContains(t, logs.String(), "code_replay")
-	require.JSONEq(t, `{"revoked":false}`, checkStatus(p.internalRouter(), "internal-secret", "app", "secret", tokenBody(id)).Body.String())
+	require.JSONEq(t, `{"revoked":false}`, checkStatus(p.internal, "internal-secret", "app", "secret", tokenBody(id)).Body.String())
 
 	w = p.exchange(code, v, "app", "secret", appCallback)
 	require.Equal(t, 400, w.Code)
 	requireFailureCategory(t, logs, "code_replay", id, code, refresh, v)
-	require.JSONEq(t, `{"revoked":true}`, checkStatus(p.internalRouter(), "internal-secret", "app", "secret", tokenBody(id)).Body.String())
+	require.JSONEq(t, `{"revoked":true}`, checkStatus(p.internal, "internal-secret", "app", "secret", tokenBody(id)).Body.String())
 	require.Equal(t, 400, p.refresh(refresh, "app", "secret").Code)
 
 	require.NoError(t, p.db.Exec("UPDATE oidc_sign_ins SET retain_until = now()").Error)
@@ -156,7 +156,7 @@ func TestCodeStorageFailureAndRevocationCommit(t *testing.T) {
 		DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.revoked_at IS NOT NULL)
 		EXECUTE FUNCTION fail_commit()`).Error)
 	assertSafeTokenServerError(t, exchange(), 503, code)
-	w := checkStatus(p.internalRouter(), "internal-secret", "app", "secret", tokenBody(id))
+	w := checkStatus(p.internal, "internal-secret", "app", "secret", tokenBody(id))
 	require.NotContains(t, logs.String(), "code_replay")
 	require.JSONEq(t, `{"revoked":false}`, w.Body.String())
 	_, next := accessID(t, p, p.refresh(refresh, "app", "secret"))

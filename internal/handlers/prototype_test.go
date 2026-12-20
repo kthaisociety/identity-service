@@ -54,6 +54,7 @@ func (g *fakeGoogle) Exchange(_ context.Context, code string) (googleauth.Identi
 
 type prototype struct {
 	router        http.Handler
+	internal      http.Handler
 	provider      *op.Provider
 	issuer        string
 	db            *gorm.DB
@@ -61,6 +62,8 @@ type prototype struct {
 	signingKey    *rsa.PrivateKey
 	browserCookie *http.Cookie
 }
+
+const internalOrigin = "http://identity:8001"
 
 func newPrototype(t *testing.T) *prototype {
 	return newPrototypeWithIssuer(t, "http://127.0.0.1:8010")
@@ -85,6 +88,7 @@ func newPrototypeWithCache(t *testing.T, issuer, redisURL string) *prototype {
 	cfg := &config.Config{
 		RedisURL:            redisURL,
 		Issuer:              issuer,
+		InternalOrigin:      internalOrigin,
 		SigningKeyPEMBase64: base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
 		CryptoKeyBase64:     base64.StdEncoding.EncodeToString(make([]byte, 32)),
 		Clients: []config.Client{
@@ -98,11 +102,12 @@ func newPrototypeWithCache(t *testing.T, issuer, redisURL string) *prototype {
 	provider, err := oidcprovider.New(store, encryptionKey, cfg)
 	require.NoError(t, err)
 	google := new(fakeGoogle)
-	router := NewPublicRouter(Deps{
-		PingDB: func(context.Context) error { return nil }, Provider: provider, AuthStore: store,
+	deps := Deps{
+		ServiceSecret: "internal-secret",
+		PingDB:        func(context.Context) error { return nil }, Provider: provider, AuthStore: store,
 		Google: google, AuthCallbackURL: op.AuthCallbackURL(provider), Issuer: cfg.Issuer,
-	})
-	return &prototype{router: router, provider: provider, issuer: issuer, db: db, google: google, signingKey: key}
+	}
+	return &prototype{router: NewPublicRouter(deps), internal: NewInternalRouter(deps), provider: provider, issuer: issuer, db: db, google: google, signingKey: key}
 }
 
 func ginTestMode() { gin.SetMode(gin.TestMode) }
@@ -139,7 +144,13 @@ func (p *prototype) requestWithBrowserAndSite(method, path string, form url.Valu
 		req.SetBasicAuth(id, secret)
 	}
 	w := httptest.NewRecorder()
-	p.router.ServeHTTP(w, req)
+	switch req.URL.Path {
+	case "/oauth/token", "/revoke", "/userinfo":
+		req.Host = strings.TrimPrefix(internalOrigin, "http://")
+		p.internal.ServeHTTP(w, req)
+	default:
+		p.router.ServeHTTP(w, req)
+	}
 	return w
 }
 
@@ -232,21 +243,62 @@ func (p *prototype) refresh(value, clientID, secret string) *httptest.ResponseRe
 	}, nil, clientID, secret)
 }
 
+func TestOIDCListenerIsolation(t *testing.T) {
+	p := newPrototypeWithIssuer(t, "https://identity.example")
+	for _, method := range []string{"GET", "POST", "OPTIONS"} {
+		for _, path := range []string{"/oauth/token", "/revoke", "/userinfo", "/oauth/introspect"} {
+			w := httptest.NewRecorder()
+			p.router.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+			require.Equal(t, http.StatusNotFound, w.Code, "public %s %s", method, path)
+		}
+		for _, path := range []string{"/authorize", "/login", "/auth/callback", "/authorize/callback", "/end_session", "/signed-out", "/.well-known/openid-configuration", "/keys", "/oauth/introspect"} {
+			w := httptest.NewRecorder()
+			p.internal.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+			require.Equal(t, http.StatusNotFound, w.Code, "internal %s %s", method, path)
+		}
+	}
+}
+
+func TestOIDCHTTPSDiscoveryAndHead(t *testing.T) {
+	p := newPrototypeWithIssuer(t, "https://identity.example")
+	// Discovery must obtain the issuer from the provider even when Deps.Issuer is omitted.
+	router := NewPublicRouter(Deps{Provider: p.provider})
+
+	head := httptest.NewRecorder()
+	router.ServeHTTP(head, httptest.NewRequest(http.MethodHead, "/.well-known/openid-configuration", nil))
+	require.Equal(t, http.StatusOK, head.Code)
+	require.Equal(t, "application/json", head.Header().Get("Content-Type"))
+	require.Empty(t, head.Body.String())
+
+	get := httptest.NewRecorder()
+	router.ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/.well-known/openid-configuration", nil))
+	require.Equal(t, http.StatusOK, get.Code)
+	var metadata oidc.DiscoveryConfiguration
+	require.NoError(t, json.Unmarshal(get.Body.Bytes(), &metadata))
+	require.Equal(t, "https://identity.example", metadata.Issuer)
+	require.Equal(t, "https://identity.example/authorize", metadata.AuthorizationEndpoint)
+	require.Equal(t, internalOrigin+"/oauth/token", metadata.TokenEndpoint)
+	require.Equal(t, internalOrigin+"/userinfo", metadata.UserinfoEndpoint)
+	require.Equal(t, internalOrigin+"/revoke", metadata.RevocationEndpoint)
+	require.Equal(t, "https://identity.example/keys", metadata.JwksURI)
+	require.Equal(t, "https://identity.example/end_session", metadata.EndSessionEndpoint)
+	require.NotContains(t, get.Body.String(), "introspection_endpoint")
+}
+
 func TestOIDCFlowAndRefresh(t *testing.T) {
 	p := newPrototype(t)
 	discovery := p.request(http.MethodGet, "/.well-known/openid-configuration", nil, nil, "", "")
 	require.Equal(t, http.StatusOK, discovery.Code)
-	var metadata struct {
-		Issuer                string `json:"issuer"`
-		AuthorizationEndpoint string `json:"authorization_endpoint"`
-		TokenEndpoint         string `json:"token_endpoint"`
-		JWKSURI               string `json:"jwks_uri"`
-	}
+	var metadata oidc.DiscoveryConfiguration
 	require.NoError(t, json.Unmarshal(discovery.Body.Bytes(), &metadata))
 	require.Equal(t, "http://127.0.0.1:8010", metadata.Issuer)
 	require.Equal(t, metadata.Issuer+"/authorize", metadata.AuthorizationEndpoint)
-	require.Equal(t, metadata.Issuer+"/oauth/token", metadata.TokenEndpoint)
-	require.Equal(t, metadata.Issuer+"/keys", metadata.JWKSURI)
+	require.Equal(t, internalOrigin+"/oauth/token", metadata.TokenEndpoint)
+	require.Equal(t, internalOrigin+"/userinfo", metadata.UserinfoEndpoint)
+	require.Equal(t, internalOrigin+"/revoke", metadata.RevocationEndpoint)
+	require.Equal(t, metadata.Issuer+"/keys", metadata.JwksURI)
+	require.Equal(t, metadata.Issuer+"/end_session", metadata.EndSessionEndpoint)
+	require.NotContains(t, discovery.Body.String(), "introspection_endpoint")
 	keys := p.request(http.MethodGet, "/keys", nil, nil, "", "")
 	require.Equal(t, http.StatusOK, keys.Code)
 	var jwks jose.JSONWebKeySet
@@ -402,7 +454,7 @@ func TestAuthorizationWithoutOfflineAccessDoesNotIssueRefreshToken(t *testing.T)
 	require.NoError(t, p.db.Raw("SELECT count(*) FROM oidc_refresh_families").Scan(&count).Error)
 	require.Zero(t, count)
 	id, _ := accessID(t, p, tokens)
-	internal := p.internalRouter()
+	internal := p.internal
 	status := func() string {
 		return checkStatus(internal, "internal-secret", "app", "secret", tokenBody(id)).Body.String()
 	}

@@ -13,15 +13,10 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/google/uuid"
-	"github.com/kthaisociety/identity-service/internal/oidcprovider"
 	"github.com/stretchr/testify/require"
 )
 
 const statusRoute = "/v1/access-tokens/revocation"
-
-func (p *prototype) internalRouter() http.Handler {
-	return NewInternalRouter(Deps{ServiceSecret: "internal-secret", AuthStore: p.provider.Storage().(*oidcprovider.Store)})
-}
 
 func checkStatus(router http.Handler, service, id, secret, body string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodPost, statusRoute, strings.NewReader(body))
@@ -40,7 +35,7 @@ func tokenBody(jti string) string { return `{"jti":"` + jti + `"}` }
 // the 30-second deadline and session, never identity or a browser cookie.
 func TestAppSessionStatusContract(t *testing.T) {
 	p := newPrototype(t)
-	internal := p.internalRouter()
+	internal := p.internal
 	code, _, v := p.signIn(t)
 	exchange := func() *httptest.ResponseRecorder { return p.exchange(code, v, "app", "secret", appCallback) }
 	session, _ := accessID(t, p, exchange())
@@ -107,7 +102,7 @@ func TestAccessStatus(t *testing.T) {
 	id, refresh := accessID(t, p, response)
 	body := tokenBody(id)
 	require.Equal(t, 404, checkStatus(p.router, "internal-secret", "app", "secret", body).Code)
-	internal := p.internalRouter()
+	internal := p.internal
 	for _, method := range []string{"GET", "HEAD", "PUT", "DELETE", "OPTIONS"} {
 		r := httptest.NewRequest(method, statusRoute, nil)
 		r.Header.Set("X-Service-Secret", "internal-secret")
@@ -173,7 +168,7 @@ func TestAccessStatusFallsBackToPostgres(t *testing.T) {
 	code, _, v := p.signIn(t)
 	exchange := func() *httptest.ResponseRecorder { return p.exchange(code, v, "app", "secret", appCallback) }
 	id, _ := accessID(t, p, exchange())
-	internal := p.internalRouter()
+	internal := p.internal
 	check := func() string {
 		w := checkStatus(internal, "internal-secret", "app", "secret", tokenBody(id))
 		require.Equal(t, 200, w.Code)
@@ -189,7 +184,7 @@ func TestAccessStatusFallsBackToPostgres(t *testing.T) {
 
 func TestCodeReplayOnlyRevokesItsSignIn(t *testing.T) {
 	p := newPrototype(t)
-	internal := p.internalRouter()
+	internal := p.internal
 	code, cookie, v := p.signIn(t)
 	exchange := func() *httptest.ResponseRecorder { return p.exchange(code, v, "app", "secret", appCallback) }
 	initial := exchange()
@@ -198,21 +193,15 @@ func TestCodeReplayOnlyRevokesItsSignIn(t *testing.T) {
 		Access string `json:"access_token"`
 	}
 	require.NoError(t, json.Unmarshal(initial.Body.Bytes(), &tokens))
-	// Identity itself consumes access tokens at both provider endpoints.
-	checkProvider := func(status int, active bool) {
+	checkUserinfo := func(status int) {
 		t.Helper()
 		r := httptest.NewRequest(http.MethodGet, "/userinfo", nil)
 		r.Header.Set("Authorization", "Bearer "+tokens.Access)
 		w := httptest.NewRecorder()
-		p.router.ServeHTTP(w, r)
+		p.internal.ServeHTTP(w, r)
 		require.Equal(t, status, w.Code)
-		w = p.request("POST", "/oauth/introspect", url.Values{"token": {tokens.Access}}, nil, "app", "secret")
-		require.Equal(t, 200, w.Code)
-		var result struct{ Active bool }
-		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
-		require.Equal(t, active, result.Active)
 	}
-	checkProvider(200, true)
+	checkUserinfo(200)
 	second, r2 := accessID(t, p, p.refresh(r1, "app", "secret"))
 	require.NotEqual(t, first, second)
 	var count int64
@@ -263,7 +252,7 @@ func TestCodeReplayOnlyRevokesItsSignIn(t *testing.T) {
 		assertStatus("other", "other-secret", other, "false")
 	}
 	require.Equal(t, 400, p.refresh(r2, "app", "secret").Code)
-	checkProvider(403, false)
+	checkUserinfo(403)
 	require.Equal(t, 200, p.refresh(r3, "app", "secret").Code)
 	require.Equal(t, 200, p.refresh(r4, "other", "other-secret").Code)
 }
@@ -294,7 +283,7 @@ func TestUserinfoRejectsIDToken(t *testing.T) {
 	okReq := httptest.NewRequest(http.MethodGet, "/userinfo", nil)
 	okReq.Header.Set("Authorization", "Bearer "+tokens.Access)
 	okW := httptest.NewRecorder()
-	p.router.ServeHTTP(okW, okReq)
+	p.internal.ServeHTTP(okW, okReq)
 	require.Equal(t, http.StatusOK, okW.Code)
 	require.Contains(t, okW.Body.String(), `"email":"person@example.com"`)
 
@@ -302,7 +291,7 @@ func TestUserinfoRejectsIDToken(t *testing.T) {
 	bearerReq := httptest.NewRequest(http.MethodGet, "/userinfo", nil)
 	bearerReq.Header.Set("Authorization", "Bearer "+tokens.ID)
 	bearerW := httptest.NewRecorder()
-	p.router.ServeHTTP(bearerW, bearerReq)
+	p.internal.ServeHTTP(bearerW, bearerReq)
 	require.Equal(t, http.StatusForbidden, bearerW.Code)
 	require.NotContains(t, bearerW.Body.String(), "person@example.com")
 	require.NotContains(t, bearerW.Body.String(), idClaims.Subject)
@@ -312,7 +301,7 @@ func TestUserinfoRejectsIDToken(t *testing.T) {
 	formReq := httptest.NewRequest(http.MethodPost, "/userinfo", strings.NewReader(form))
 	formReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	formW := httptest.NewRecorder()
-	p.router.ServeHTTP(formW, formReq)
+	p.internal.ServeHTTP(formW, formReq)
 	require.Equal(t, http.StatusForbidden, formW.Code)
 	require.NotContains(t, formW.Body.String(), "person@example.com")
 	require.NotContains(t, formW.Body.String(), idClaims.Subject)

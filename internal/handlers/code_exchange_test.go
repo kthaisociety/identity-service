@@ -33,7 +33,7 @@ func (p *prototype) withProbe(t *testing.T, probe *exchangeProbe) *prototype {
 	provider, err := op.NewProvider(&op.Config{CodeMethodS256: true, GrantTypeRefreshToken: true, CryptoKeyId: "identity-v1"}, probe, op.StaticIssuer(p.issuer), op.WithAllowInsecure())
 	require.NoError(t, err)
 	client := *p
-	client.router = NewPublicRouter(Deps{Provider: provider})
+	client.internal = NewInternalRouter(Deps{Provider: provider})
 	return &client
 }
 
@@ -121,7 +121,7 @@ func TestZitadelExchangeHooks(t *testing.T) {
 				require.JSONEq(t, `{"error":"server_error"}`, w.Body.String())
 				require.NotEmpty(t, probe.refresh)
 				require.Equal(t, 400, p.refresh(probe.refresh, "app", "secret").Code)
-				require.Equal(t, 404, checkStatus(p.internalRouter(), "internal-secret", "app", "secret", tokenBody(probe.jti)).Code)
+				require.Equal(t, 404, checkStatus(p.internal, "internal-secret", "app", "secret", tokenBody(probe.jti)).Code)
 			} else {
 				require.GreaterOrEqual(t, w.Code, 400)
 				require.Less(t, w.Code, 500)
