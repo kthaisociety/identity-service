@@ -50,6 +50,7 @@ func TestPublicSignInLimits(t *testing.T) {
 		r := httptest.NewRequest(http.MethodGet, authorize, nil)
 		r.RemoteAddr = peer + ":1234"
 		r.Header.Set("X-Forwarded-For", forwarded)
+		r.Header.Set("X-Real-IP", "192.0.2.3")
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, r)
 		return w.Code
@@ -57,5 +58,12 @@ func TestPublicSignInLimits(t *testing.T) {
 	require.Equal(t, 429, request(ip, "192.0.2.2"))
 	require.Equal(t, 429, request(proxy, "192.0.2.2, "+ip))
 	require.Equal(t, 429, request(proxy, "::ffff:"+ip))
+	// Without a usable forwarded address, count against the proxy itself.
+	// X-Real-IP must not provide a second way to choose the client address.
+	for range 60 {
+		require.Zero(t, store.SignInRetryAfter(t.Context(), "/authorize", proxy))
+	}
+	require.Equal(t, 429, request(proxy, ""))
+	require.Equal(t, 429, request(proxy, "192.0.2.2, invalid"))
 	require.Equal(t, 302, request(proxy, "192.0.2.2"))
 }
