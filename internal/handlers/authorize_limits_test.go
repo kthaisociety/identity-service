@@ -161,7 +161,7 @@ func TestAuthorizeRejectsOversizedRawQueryBeforeProvider(t *testing.T) {
 			logs := captureSafeLogs(t)
 			p := newPrototype(t)
 			spy := &countingProvider{oidcProvider: p.provider}
-			router := NewPublicRouter(Deps{Provider: spy, Issuer: p.issuer})
+			router := NewPublicRouter(Deps{Provider: spy, Issuer: p.issuer, AuthStore: p.provider.Storage().(*oidcprovider.Store)})
 
 			logs.Reset()
 			w := httptest.NewRecorder()

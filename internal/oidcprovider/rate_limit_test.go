@@ -1,0 +1,93 @@
+package oidcprovider
+
+import (
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/stretchr/testify/require"
+)
+
+func TestSharedSignInLimit(t *testing.T) {
+	server := miniredis.RunT(t)
+	now := time.Unix(1700000000, 0)
+	server.SetTime(now)
+	cfg := testStoreConfig(t)
+	cfg.RedisURL = "redis://" + server.Addr()
+	cfg.OAuthRateLimit = 2
+	var stores [2]*Store
+	for i := range stores {
+		s, _, err := NewStore(nil, cfg)
+		require.NoError(t, err)
+		t.Cleanup(s.Close)
+		stores[i] = s
+	}
+	attempt := func(i int) time.Duration {
+		return stores[i].SignInRetryAfter(t.Context(), "/authorize", "192.0.2.1")
+	}
+	require.Zero(t, attempt(0))
+	server.SetTime(now.Add(20 * time.Second))
+	require.Zero(t, attempt(1))
+	require.Equal(t, 40*time.Second, attempt(0))
+	require.Len(t, server.Keys(), 1)
+	key := server.Keys()[0]
+	require.NotContains(t, key, "192.0.2.1")
+	require.Equal(t, time.Minute, server.TTL(key))
+	server.SetTime(now.Add(time.Minute))
+	require.Zero(t, attempt(1))
+	require.Equal(t, 20*time.Second, attempt(0))
+
+	server.SetError("ERR unavailable")
+	require.Zero(t, attempt(0))
+	require.Zero(t, attempt(0))
+	require.Positive(t, attempt(0))
+	require.Zero(t, attempt(1))
+	server.SetError("")
+	require.Equal(t, 20*time.Second, attempt(1))
+
+	server.FastForward(time.Minute)
+	require.Empty(t, server.Keys())
+	// Both replicas compete for the same two slots at exactly the same timestamp.
+	var admitted atomic.Int32
+	var wg sync.WaitGroup
+	for i := range 12 {
+		wg.Go(func() {
+			if attempt(i%2) == 0 {
+				admitted.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	require.EqualValues(t, 2, admitted.Load())
+}
+
+func TestLocalSignInLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := signInLimits{limit: 1}
+		for i := range maxLocalWindows {
+			require.Zero(t, l.local("/login", strconv.Itoa(i)))
+		}
+		require.Zero(t, l.local("/login", "extra"))
+		require.Positive(t, l.local("/login", "another"))
+		require.Zero(t, l.local("/authorize", "new"))
+		require.Len(t, l.windows, maxLocalWindows+2)
+		time.Sleep(59 * time.Second)
+		require.Equal(t, time.Second, l.local("/login", "0"))
+		time.Sleep(time.Second)
+		var admitted atomic.Int32
+		for range 10 {
+			go func() {
+				if l.local("/login", "0") == 0 {
+					admitted.Add(1)
+				}
+			}()
+		}
+		synctest.Wait()
+		require.EqualValues(t, 1, admitted.Load())
+		require.Len(t, l.windows, 1)
+	})
+}

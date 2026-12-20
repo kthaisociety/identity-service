@@ -95,7 +95,9 @@ All from env ([PCR 0001](docs/pcr/0001-config-from-env.md)); see `.env.example`.
 | Variable | Secret | |
 |---|---|---|
 | `DATABASE_URL` | yes | Postgres connection string |
-| `REDIS_URL` | yes | optional private Redis connection URL for access-token status. Leave empty to use Postgres directly. |
+| `REDIS_URL` | yes | optional private Redis URL for access-token status and shared sign-in limits |
+| `TRUSTED_PROXY_HOST` | no | public reverse proxy hostname or IP. Empty trusts only the TCP peer |
+| `OAUTH_RATE_LIMIT_REQUESTS` | no | requests per IP per route in a rolling minute, default 60 (1–1000) |
 | `IDENTITY_SERVICE_SECRET` | yes | shared with callers of the `/v1` API |
 | `HOST`, `PUBLIC_PORT`, `INTERNAL_PORT` | no | default all interfaces, `8000`, `8001` |
 | `OIDC_ISSUER` | no | public HTTPS origin, or localhost HTTP for development |
@@ -125,6 +127,19 @@ chain. Serialize code exchanges and refreshes per session. Redeem a code once wi
 If the exchange outcome is uncertain, restart sign-in. A validated duplicate revokes the associated
 sign-in even after the first minute. On a retryable refresh 5xx keep the refresh token.
 On `invalid_grant` end that session.
+
+### Sign-in rate limits
+
+`GET /authorize` and `GET /login` have separate limits. Excess attempts receive HTTP 429 with
+`Retry-After` in seconds and `Cache-Control: no-store`. They do not extend the wait.
+Redis shares the windows across replicas. Without Redis each replica uses its own bounded
+in-memory windows, including during outages ([ADR 0012](docs/adr/0012-sign-in-rate-limits.md)).
+
+Behind Traefik, set `TRUSTED_PROXY_HOST` to the proxy hostname (e.g. `dokploy-traefik`).
+Identity resolves it at startup and stops if resolution fails. Restart if those addresses change.
+Verify on staging that the resolved addresses match the actual TCP peers and that Traefik
+sets or appends the visitor address in `X-Forwarded-For`. Otherwise visitors can share the
+proxy's limit. Users behind the same NAT also share a limit.
 
 The identity browser session lasts 12 hours. On logout, the app backend uses its saved ID token as the
 logout hint, revokes its refresh token at `/revoke`, and clears its own session. It then sends the browser to `/end_session` with

@@ -93,6 +93,7 @@ func newPrototypeWithClients(t *testing.T, issuer, redisURL string, clients []co
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	require.NoError(t, err)
 	cfg := &config.Config{
+		OAuthRateLimit:      60,
 		RedisURL:            redisURL,
 		Issuer:              issuer,
 		InternalOrigin:      internalOrigin,
