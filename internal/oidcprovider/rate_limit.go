@@ -2,6 +2,7 @@ package oidcprovider
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -30,12 +31,15 @@ return 0
 func (s *Store) SignInRetryAfter(ctx context.Context, route, ip string) time.Duration {
 	key := "identity:limit:" + route + ":" + hash(ip)
 	if s.cache != nil {
-		ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		redisCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 		defer cancel()
-		ms, err := signInWindow.Run(ctx, s.cache, []string{key},
+		ms, err := signInWindow.Run(redisCtx, s.cache, []string{key},
 			time.Minute.Milliseconds(), s.signIns.limit, uuid.NewString()).Int64()
 		if err == nil {
 			return time.Duration(ms) * time.Millisecond
+		}
+		if ctx.Err() == nil && s.signIns.shouldWarn() {
+			slog.Warn("Redis sign-in limit unavailable, using local limit")
 		}
 	}
 	return s.signIns.local(route, key)
@@ -44,10 +48,22 @@ func (s *Store) SignInRetryAfter(ctx context.Context, route, ip string) time.Dur
 const maxLocalWindows = 10_000
 
 type signInLimits struct {
-	limit     int
-	mu        sync.Mutex
-	nextSweep time.Time
-	windows   map[string][]int64
+	limit       int
+	mu          sync.Mutex
+	lastWarning time.Time
+	nextSweep   time.Time
+	windows     map[string][]int64
+}
+
+// Report degraded enforcement at most once a minute across both routes.
+func (l *signInLimits) shouldWarn() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if time.Since(l.lastWarning) < time.Minute {
+		return false
+	}
+	l.lastWarning = time.Now()
+	return true
 }
 
 func (l *signInLimits) local(route, key string) time.Duration {

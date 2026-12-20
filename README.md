@@ -134,6 +134,7 @@ On `invalid_grant` end that session.
 `Retry-After` in seconds and `Cache-Control: no-store`. They do not extend the wait.
 Redis shares the windows across replicas. Without Redis each replica uses its own bounded
 in-memory windows, including during outages ([ADR 0012](docs/adr/0012-sign-in-rate-limits.md)).
+If configured Redis fails, each replica logs a fallback warning at most once per minute.
 
 Behind Traefik, set `TRUSTED_PROXY_HOST` to the proxy hostname (e.g. `dokploy-traefik`).
 Identity resolves it at startup and stops if resolution fails. Restart if those addresses change.

@@ -1,6 +1,8 @@
 package oidcprovider
 
 import (
+	"bytes"
+	"log/slog"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/kthaisociety/identity-service/internal/safelog"
 	"github.com/stretchr/testify/require"
 )
 
@@ -41,10 +44,17 @@ func TestSharedSignInLimit(t *testing.T) {
 	require.Zero(t, attempt(1))
 	require.Equal(t, 20*time.Second, attempt(0))
 
-	server.SetError("ERR unavailable")
+	var logs bytes.Buffer
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	slog.SetDefault(safelog.New(&logs))
+	server.SetError("ERR private-sentinel")
 	require.Zero(t, attempt(0))
 	require.Zero(t, attempt(0))
 	require.Positive(t, attempt(0))
+	require.Equal(t, 1, bytes.Count(logs.Bytes(), []byte("Redis sign-in limit unavailable")))
+	require.NotContains(t, logs.String(), "private-sentinel")
+	require.NotContains(t, logs.String(), "192.0.2.1")
 	require.Zero(t, attempt(1))
 	server.SetError("")
 	require.Equal(t, 20*time.Second, attempt(1))
