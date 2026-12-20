@@ -20,8 +20,10 @@ func (s *Store) accessToken(ctx context.Context, jti string) *gorm.DB {
 		Where("a.jti = ? AND g.state = 'issued' AND a.expires_at > now()", jti)
 }
 
-// Identity also consumes access tokens. The provider has already verified
-// the signature and passes the subject and token ID to these two hooks.
+// activeToken verifies that jti belongs to a live, non-revoked access token
+// issued for subject (and client when provided). Because only issued access
+// tokens are recorded in oidc_access_tokens, this also rejects non-access
+// tokens such as ID tokens.
 func (s *Store) activeToken(ctx context.Context, jti, subject, client string) bool {
 	if jti == "" || subject == "" {
 		return false

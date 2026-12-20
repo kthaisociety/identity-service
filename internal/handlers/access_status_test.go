@@ -267,3 +267,53 @@ func TestCodeReplayOnlyRevokesItsSignIn(t *testing.T) {
 	require.Equal(t, 200, p.refresh(r3, "app", "secret").Code)
 	require.Equal(t, 200, p.refresh(r4, "other", "other-secret").Code)
 }
+
+func TestUserinfoRejectsIDToken(t *testing.T) {
+	p := newPrototype(t)
+	code, _, v := p.signIn(t)
+	res := p.exchange(code, v, "app", "secret", appCallback)
+	require.Equal(t, 200, res.Code)
+
+	var tokens struct {
+		Access string `json:"access_token"`
+		ID     string `json:"id_token"`
+	}
+	require.NoError(t, json.Unmarshal(res.Body.Bytes(), &tokens))
+	require.NotEmpty(t, tokens.Access)
+	require.NotEmpty(t, tokens.ID)
+
+	// Verify the ID token is genuinely signed and valid so rejection comes from
+	// token-type / tracked-access-ID enforcement rather than a malformed JWT.
+	parsedID, err := jwt.ParseSigned(tokens.ID, []jose.SignatureAlgorithm{jose.RS256})
+	require.NoError(t, err)
+	var idClaims jwt.Claims
+	require.NoError(t, parsedID.Claims(&p.signingKey.PublicKey, &idClaims))
+	require.NotEmpty(t, idClaims.Subject)
+
+	// Control: the companion access token succeeds at /userinfo.
+	okReq := httptest.NewRequest(http.MethodGet, "/userinfo", nil)
+	okReq.Header.Set("Authorization", "Bearer "+tokens.Access)
+	okW := httptest.NewRecorder()
+	p.router.ServeHTTP(okW, okReq)
+	require.Equal(t, http.StatusOK, okW.Code)
+	require.Contains(t, okW.Body.String(), `"email":"person@example.com"`)
+
+	// Presenting the ID token as a Bearer token must be rejected.
+	bearerReq := httptest.NewRequest(http.MethodGet, "/userinfo", nil)
+	bearerReq.Header.Set("Authorization", "Bearer "+tokens.ID)
+	bearerW := httptest.NewRecorder()
+	p.router.ServeHTTP(bearerW, bearerReq)
+	require.Equal(t, http.StatusForbidden, bearerW.Code)
+	require.NotContains(t, bearerW.Body.String(), "person@example.com")
+	require.NotContains(t, bearerW.Body.String(), idClaims.Subject)
+
+	// Presenting the ID token in a POST form body must also be rejected.
+	form := url.Values{"access_token": {tokens.ID}}.Encode()
+	formReq := httptest.NewRequest(http.MethodPost, "/userinfo", strings.NewReader(form))
+	formReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	formW := httptest.NewRecorder()
+	p.router.ServeHTTP(formW, formReq)
+	require.Equal(t, http.StatusForbidden, formW.Code)
+	require.NotContains(t, formW.Body.String(), "person@example.com")
+	require.NotContains(t, formW.Body.String(), idClaims.Subject)
+}

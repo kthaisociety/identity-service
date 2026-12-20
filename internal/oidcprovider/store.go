@@ -230,6 +230,9 @@ func (s *Store) SetUserinfoFromScopes(ctx context.Context, info *oidc.UserInfo, 
 }
 
 // SetUserinfoFromToken supplies the claims returned by /userinfo.
+// ZITADEL's access-token verifier checks signature, issuer and expiry, but does
+// not distinguish ID tokens from access tokens. activeToken enforces both
+// revocation and token type by requiring an active row in oidc_access_tokens.
 func (s *Store) SetUserinfoFromToken(ctx context.Context, info *oidc.UserInfo, jti, subject, _ string) error {
 	if !s.activeToken(ctx, jti, subject, "") || s.userInfo(ctx, info, subject) != nil {
 		return oidc.ErrInvalidGrant()
