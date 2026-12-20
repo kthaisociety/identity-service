@@ -40,6 +40,16 @@ func TestSharedSignInLimit(t *testing.T) {
 	key := server.Keys()[0]
 	require.NotContains(t, key, "192.0.2.1")
 	require.Equal(t, time.Minute, server.TTL(key))
+	// Advance both Redis TIME and miniredis's independent expiration clock.
+	server.SetTime(now.Add(30 * time.Second))
+	server.FastForward(10 * time.Second)
+	for i := range stores {
+		require.Equal(t, 30*time.Second, attempt(i))
+	}
+	members, err := server.ZMembers(key)
+	require.NoError(t, err)
+	require.Len(t, members, 2)
+	require.Equal(t, 50*time.Second, server.TTL(key))
 	server.SetTime(now.Add(time.Minute))
 	require.Zero(t, attempt(1))
 	require.Equal(t, 20*time.Second, attempt(0))
