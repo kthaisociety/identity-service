@@ -203,7 +203,10 @@ Monitor Redis connectivity, status latency, 503s, cache invalidation failures an
 Measure staging traffic before changing either lifetime.
 
 Each Identity replica runs one bounded cleanup batch per minute. It removes up to 1,000 expired
-browser sessions per batch, skipping locked rows for a later run. Unfinished issuance is eligible after five
+browser sessions and 1,000 abandoned authorization requests, skipping locked rows for a later run.
+Abandoned requests become eligible five minutes after both the ten-minute request lifetime
+and any issued code have expired. This grace period does not extend either deadline.
+Requests in token issuance follow the sign-in cleanup rules. Unfinished issuance is eligible after five
 minutes, beyond the 30-second exchange deadline. Sign-ins remain for one day after the last
 access or absolute refresh expiry, whichever is later. Staging sessions predating tracking
 must sign in again. Stop rollout if production clients rely on untracked tokens.
