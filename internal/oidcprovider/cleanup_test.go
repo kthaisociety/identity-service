@@ -87,3 +87,47 @@ func TestCleanupAbandonedAuthRequests(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, revoked)
 }
+
+func TestCleanupLegacyRefreshFamilies(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	userID, err := s.FindOrCreateGoogleUser(ctx, "google-1", "person@example.com")
+	require.NoError(t, err)
+	tracked := newRefreshChain(t, s, userID)
+	// The tracked family remains protected by its sign-in's retention period.
+	require.NoError(t, s.db.Exec("UPDATE oidc_refresh_families SET expires_at = now()").Error)
+	require.NoError(t, s.db.Exec(`INSERT INTO oidc_refresh_families (id, user_id, client_id, expires_at)
+		SELECT gen_random_uuid(), ?, client, expiry FROM (VALUES
+			('expired', now()), ('retained', now() + interval '1 day')) AS families(client, expiry)`, userID).Error)
+	require.NoError(t, s.db.Exec(`INSERT INTO oidc_refresh_tokens
+		(token_hash, family_id, user_id, client_id, scopes, auth_time, expires_at, used_at)
+		SELECT client_id || i, id, user_id, client_id, 'openid', now() - interval '90 days',
+			now() - interval '60 days', now() - interval '70 days'
+		FROM oidc_refresh_families CROSS JOIN generate_series(1, 1001) i
+		WHERE sign_in_id IS NULL AND (client_id = 'expired' OR i = 1)`).Error)
+
+	// The foreign key cascades deletes. Keep the parent until all hashes are gone.
+	require.NoError(t, s.CleanupSignIns(ctx))
+	var count int64
+	require.NoError(t, s.db.Model(&refreshToken{}).Where("client_id = 'expired'").Count(&count).Error)
+	require.EqualValues(t, 1, count)
+	// Legacy cleanup must also run when the same batch cleans a staged sign-in.
+	staged, _ := claimCode(t, s)
+	_, _, _, err = s.CreateAccessAndRefreshTokens(ctx, staged, "")
+	require.NoError(t, err)
+	require.NoError(t, s.db.Exec("UPDATE oidc_sign_ins SET created_at = now() - interval '6 minutes' WHERE state = 'issuing'").Error)
+	require.NoError(t, s.CleanupSignIns(ctx))
+	var hashes []string
+	require.NoError(t, s.db.Model(&refreshToken{}).Pluck("token_hash", &hashes).Error)
+	require.ElementsMatch(t, []string{hash(tracked), "retained1"}, hashes)
+	require.NoError(t, s.db.Model(&refreshFamily{}).Where("sign_in_id IS NULL").Count(&count).Error)
+	require.EqualValues(t, 1, count)
+
+	require.NoError(t, s.db.Exec(`INSERT INTO oidc_refresh_families (id, user_id, client_id, expires_at)
+		SELECT gen_random_uuid(), ?, 'empty', now() FROM generate_series(1, 101)`, userID).Error)
+	for _, remaining := range []int64{1, 0, 0} {
+		require.NoError(t, s.CleanupSignIns(ctx))
+		require.NoError(t, s.db.Model(&refreshFamily{}).Where("client_id = 'empty'").Count(&count).Error)
+		require.Equal(t, remaining, count)
+	}
+}

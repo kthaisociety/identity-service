@@ -44,8 +44,11 @@ func (s *Store) CleanupSignIns(ctx context.Context) error {
 		if err := tx.Raw(`SELECT id FROM oidc_sign_ins
 			WHERE (state = 'issuing' AND created_at < now() - ? * interval '1 second')
 			   OR (state = 'issued' AND retain_until <= now())
-			ORDER BY retain_until, id LIMIT 100`, grace.Seconds()).Scan(&ids).Error; err != nil || len(ids) == 0 {
+			ORDER BY retain_until, id LIMIT 100`, grace.Seconds()).Scan(&ids).Error; err != nil {
 			return err
+		}
+		if len(ids) == 0 {
+			return cleanupLegacyFamilies(tx)
 		}
 
 		// Follow the same pending request -> family -> sign-in order as replay.
@@ -69,6 +72,26 @@ func (s *Store) CleanupSignIns(ctx context.Context) error {
 				return err
 			}
 		}
-		return nil
+		return cleanupLegacyFamilies(tx)
 	})
+}
+
+// Families predating sign-in tracking have no retain_until. Keep their hashes
+// until absolute expiry, then drain them before deleting the cascading parent.
+// Run last so we never hold legacy locks while waiting on tracked families
+// that logout may already have locked.
+func cleanupLegacyFamilies(tx *gorm.DB) error {
+	var ids []string
+	if err := tx.Raw(`SELECT id FROM oidc_refresh_families
+		WHERE sign_in_id IS NULL AND expires_at <= now()
+		LIMIT 100 FOR UPDATE SKIP LOCKED`).Scan(&ids).Error; err != nil || len(ids) == 0 {
+		return err
+	}
+	if err := tx.Exec(`DELETE FROM oidc_refresh_tokens WHERE token_hash IN (
+		SELECT token_hash FROM oidc_refresh_tokens WHERE family_id IN ?
+		LIMIT 1000 FOR UPDATE SKIP LOCKED)`, ids).Error; err != nil {
+		return err
+	}
+	return tx.Exec(`DELETE FROM oidc_refresh_families f WHERE f.id IN ?
+		AND NOT EXISTS (SELECT FROM oidc_refresh_tokens WHERE family_id = f.id)`, ids).Error
 }

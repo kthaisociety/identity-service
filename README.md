@@ -208,7 +208,9 @@ Abandoned requests become eligible five minutes after both the ten-minute reques
 and any issued code have expired. This grace period does not extend either deadline.
 Requests in token issuance follow the sign-in cleanup rules. Unfinished issuance is eligible after five
 minutes, beyond the 30-second exchange deadline. Sign-ins remain for one day after the last
-access or absolute refresh expiry, whichever is later. Staging sessions predating tracking
+access or absolute refresh expiry, whichever is later. Legacy refresh families without a sign-in
+become eligible at their absolute expiry. Each batch removes up to 1,000 legacy token hashes
+and up to 100 empty expired legacy families. Staging sessions predating tracking
 must sign in again. Stop rollout if production clients rely on untracked tokens.
 
 ## Delivery
