@@ -5,14 +5,19 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/redis/go-redis/v9"
 )
+
+const minClientSecretLength = 32
 
 // Client is one app allowed to use identity's OIDC endpoints.
 type Client struct {
@@ -112,6 +117,10 @@ func oidcOrigin(raw string) (*url.URL, bool) {
 	return u, u.Scheme == "https" || u.Scheme == "http"
 }
 
+func isLocalhost(u *url.URL) bool {
+	return u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"
+}
+
 // Validate checks configuration before startup and names all missing settings at once.
 func (c *Config) Validate() error {
 	var missing []string
@@ -145,7 +154,7 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("OAUTH_RATE_LIMIT_REQUESTS must be between 1 and 1000")
 	}
 	issuer, ok := oidcOrigin(c.Issuer)
-	if !ok || (issuer.Scheme == "http" && issuer.Hostname() != "localhost" && issuer.Hostname() != "127.0.0.1") {
+	if !ok || (issuer.Scheme == "http" && !isLocalhost(issuer)) {
 		return fmt.Errorf("OIDC_ISSUER must be an HTTPS origin (HTTP is allowed only on localhost)")
 	}
 	if _, ok := oidcOrigin(c.InternalOrigin); !ok {
@@ -170,22 +179,31 @@ func (c *Config) Validate() error {
 	if err != nil || len(cryptoKey) != 32 {
 		return fmt.Errorf("OIDC_CRYPTO_KEY_BASE64 must encode 32 bytes")
 	}
-	if err := json.Unmarshal([]byte(c.ClientsJSON), &c.Clients); err != nil || len(c.Clients) == 0 {
-		return fmt.Errorf("OIDC_CLIENTS_JSON must contain at least one client")
+	var clients []Client
+	dec := json.NewDecoder(strings.NewReader(c.ClientsJSON))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&clients); err != nil || len(clients) == 0 || dec.Decode(new(any)) != io.EOF {
+		return fmt.Errorf("OIDC_CLIENTS_JSON must contain a valid JSON array of clients")
 	}
 	seen := map[string]bool{}
-	for _, client := range c.Clients {
+	for _, client := range clients {
 		if client.ID == "" || client.Secret == "" || len(client.RedirectURIs) == 0 || seen[client.ID] {
 			return fmt.Errorf("each OIDC client needs a unique id, secret and redirect URI")
+		}
+		if utf8.RuneCountInString(client.Secret) < minClientSecretLength || strings.IndexFunc(client.Secret, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+			return fmt.Errorf("OIDC client %q secret must be at least %d characters without whitespace or control characters", client.ID, minClientSecretLength)
 		}
 		seen[client.ID] = true
 		for _, raw := range append(slices.Clone(client.RedirectURIs), client.PostLogoutRedirectURIs...) {
 			u, err := url.Parse(raw)
-			if err != nil || u.Host == "" || strings.ContainsAny(u.Host, "*?") || (u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"))) || u.Fragment != "" {
+			if err != nil || u.Hostname() == "" || u.User != nil || !strings.HasPrefix(raw, u.Scheme+"://") ||
+				strings.ContainsAny(u.Host, "*?") || u.Fragment != "" ||
+				(u.Scheme != "https" && !(issuer.Scheme == "http" && u.Scheme == "http" && isLocalhost(u))) {
 				return fmt.Errorf("OIDC client %q has an invalid redirect URI", client.ID)
 			}
 		}
 	}
+	c.Clients = clients
 	return nil
 }
 

@@ -75,7 +75,9 @@ curl localhost:8010/health
 
 Generate a local RSA key with `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048` and base64-encode
 its PEM bytes for `OIDC_SIGNING_KEY_PEM_BASE64`. Generate 32 random bytes and base64-encode them for
-`OIDC_CRYPTO_KEY_BASE64` (`openssl rand -base64 32`). Keep both values stable across restarts. Set
+`OIDC_CRYPTO_KEY_BASE64` (`openssl rand -base64 32`). Keep both values stable across restarts. Generate
+each OIDC client secret with `openssl rand -hex 32` (at least 32 characters); hex avoids raw `+` and `%`
+characters that fail with OAuth `client_secret_basic` clients that do not form-encode credentials. Set
 `OIDC_CLIENTS_JSON` to an app's client ID, secret, and exact redirect URI; the example uses a local callback
 at port 8012, which needs a running app or callback receiver to see the browser return. The automated
 HTTP flow test uses a fake Google provider and callback, so it needs no Google credentials.
@@ -105,7 +107,7 @@ All from env ([PCR 0001](docs/pcr/0001-config-from-env.md)); see `.env.example`.
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | yes | Google OAuth client held only by identity |
 | `GOOGLE_REDIRECT_URI` | no | the issuer plus `/auth/callback` |
 | `OIDC_SIGNING_KEY_PEM_BASE64`, `OIDC_CRYPTO_KEY_BASE64` | yes | stable signing and encryption keys |
-| `OIDC_CLIENTS_JSON` | yes | registered app clients, secrets and exact redirect URIs |
+| `OIDC_CLIENTS_JSON` | yes | registered app clients, secrets (at least 32 chars; generate with `openssl rand -hex 32`) and exact redirect URIs (HTTPS required under an HTTPS issuer) |
 
 ## Sign-in endpoints
 
