@@ -1,8 +1,8 @@
 # CLAUDE.md
 
-identity-service: the one KTHAIS service for sign-in (OIDC), users and roles, and kthais.com Google
-Workspace accounts. The only service that holds Google credentials. Go, Gin, GORM, Postgres. Currently a
-skeleton: two listeners, `/health`, the service-secret middleware.
+identity-service is the KTHAIS OIDC provider and the only service that holds Google credentials.
+It handles Google sign-in, single sign-on, role claims, token issuance, refresh and revocation.
+User management and Google Workspace administration are planned. The stack is Go, Gin, GORM and Postgres.
 
 ## Commands
 
@@ -16,15 +16,17 @@ skeleton: two listeners, `/health`, the service-secret middleware.
 
 - `cmd/api`: wiring and startup of both listeners
 - `internal/config`: env, validated at boot
-- `internal/handlers`: one router per listener
+- `internal/handlers`: public browser and discovery routes, internal backend routes
+- `internal/googleauth`: Google sign-in and ID token verification
+- `internal/oidcprovider`: ZITADEL provider, Postgres-backed sessions and token storage
+- `internal/safelog`: safe logging helpers
 - `internal/database`: Postgres connection and migrations (`migrations/*.sql`, applied at startup)
 
 ## Rules
 
 - Read `CONTEXT.md` for vocabulary, `docs/adr/` for decisions and `docs/pcr/` for conventions before
   changing a part they cover. Record a new decision as a new ADR or PCR, never by editing an accepted one.
-- The open questions in the README are the team's to decide. Don't pick an OIDC library, session store
-  or key strategy without a new ADR.
+- See ADRs 0006–0008 for the OIDC library, session store and key strategy.
 - Nothing that manages users or uses Workspace admin rights goes on the public listener (ADR 0003).
 - Redirect URIs are matched exactly against config, never by prefix or pattern (ADR 0005).
 - landingpage-backend and onboarding-service are references for required behaviour, not code to copy.

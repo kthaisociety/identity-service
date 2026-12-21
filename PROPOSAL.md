@@ -151,10 +151,10 @@ Use one signing key loaded from config and publish its public key through JWKS. 
 
 ## 8. Rollout and User Import
 
-1. Build a working prototype and test it locally, without calling real Google APIs in tests.
-2. Open a draft PR for the core flow and get Sam's green light before merging. Deploy to staging and test there; the README's “Not deployable yet” note is outdated and should be removed in the PR.
-3. Bring identity to production.
-4. Import existing `landingpage-backend` users and roles, preserving their UUIDs. Identity keeps only ID, email, Google subject and roles; profiles stay in `landingpage-backend`. Existing users have no stored Google subject, so document a safe linking and collision policy before import. No legacy-user import code is needed for the prototype.
-5. Point **kthais.com** at identity first. Other apps follow later. Moving Google Workspace account management from `onboarding-service` is separate later work.
+1. Deploy identity to staging and test sign-in with Lucid.
+2. Rehearse the import using only staging users and roles from `landingpage-backend`. Preserve user UUIDs and keep profiles in `landingpage-backend`. Document how to link accounts that lack a Google subject and handle collisions before importing.
+3. Verify sign-in with an imported user and complete the release checks. Deploy identity to production and repeat the import there.
+
+The first app to switch to identity in production is still undecided. Moving Google Workspace account management from `onboarding-service` is separate work.
 
 
