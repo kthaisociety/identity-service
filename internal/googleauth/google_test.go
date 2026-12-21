@@ -70,6 +70,9 @@ func TestExchangeOnlyAcceptsVerifiedGoogleIdentity(t *testing.T) {
 		{"wrong audience", func(c map[string]any) { c["aud"] = "other-client" }, trustedKey, false},
 		{"expired", func(c map[string]any) { c["exp"] = time.Now().Add(-time.Hour).Unix() }, trustedKey, false},
 		{"unverified email", func(c map[string]any) { c["email_verified"] = false }, trustedKey, false},
+		{"missing email verification", func(c map[string]any) { delete(c, "email_verified") }, trustedKey, false},
+		{"missing email", func(c map[string]any) { delete(c, "email") }, trustedKey, false},
+		{"missing subject", func(c map[string]any) { delete(c, "sub") }, trustedKey, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

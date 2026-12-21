@@ -53,14 +53,20 @@ func TestBrowserErrorPages(t *testing.T) {
 		require.Zero(t, p.google.calls)
 	})
 
-	t.Run("email already taken", func(t *testing.T) {
+	t.Run("email linked to a different Google account", func(t *testing.T) {
 		logs := captureSafeLogs(t)
 		p := newPrototype(t)
-		require.NoError(t, p.db.Exec("INSERT INTO users (id, email) VALUES (?, ?)", "00000000-0000-0000-0000-000000000001", "person@example.com").Error)
+		require.NoError(t, p.db.Exec("INSERT INTO users (id, email, google_sub) VALUES (?, ?, 'original-google-sub')", "00000000-0000-0000-0000-000000000001", "person@example.com").Error)
 		state, cookie, _ := p.beginGoogle(t)
 		logs.Reset()
 		w := p.request(http.MethodGet, "/auth/callback?state="+url.QueryEscape(state)+"&code=valid", nil, cookie, "", "")
 		require.Equal(t, http.StatusForbidden, w.Code)
+		var sessions int64
+		require.NoError(t, p.db.Table("oidc_sessions").Count(&sessions).Error)
+		require.Zero(t, sessions)
+		var subject string
+		require.NoError(t, p.db.Raw("SELECT google_sub FROM users WHERE email = ?", "person@example.com").Scan(&subject).Error)
+		require.Equal(t, "original-google-sub", subject)
 		requireErrorPageHeaders(t, w)
 		require.Contains(t, w.Body.String(), "Account already exists")
 		require.Contains(t, w.Body.String(), `href="mailto:contact@kthais.com"`)

@@ -341,6 +341,30 @@ func TestDiscoveryCapabilities(t *testing.T) {
 	require.NotContains(t, claims, "name")
 }
 
+func TestImportedUserSignIn(t *testing.T) {
+	p := newPrototype(t)
+	const id = "00000000-0000-0000-0000-000000000001"
+	require.NoError(t, p.db.Exec("INSERT INTO users (id, email) VALUES (?, ?)", id, "person@example.com").Error)
+	require.NoError(t, p.db.Exec("INSERT INTO user_roles (user_id, role) VALUES (?, 'member'), (?, 'admin')", id, id).Error)
+
+	code, _, verifier := p.signIn(t)
+	response := p.exchange(code, verifier, "app", "secret", "http://127.0.0.1:8012/callback")
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var tokens struct {
+		AccessToken string `json:"access_token"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &tokens))
+	token, err := jwt.ParseSigned(tokens.AccessToken, []jose.SignatureAlgorithm{jose.RS256})
+	require.NoError(t, err)
+	var claims struct {
+		Subject string   `json:"sub"`
+		Roles   []string `json:"roles"`
+	}
+	require.NoError(t, token.Claims(&p.signingKey.PublicKey, &claims))
+	require.Equal(t, id, claims.Subject)
+	require.ElementsMatch(t, []string{"member", "admin"}, claims.Roles)
+}
+
 func TestOIDCFlowAndRefresh(t *testing.T) {
 	p := newPrototype(t)
 	discovery := p.request(http.MethodGet, "/.well-known/openid-configuration", nil, nil, "", "")
@@ -1315,7 +1339,7 @@ func TestSignInFailureLogsContainOnlyCategories(t *testing.T) {
 	t.Run("account link required", func(t *testing.T) {
 		logs := captureSafeLogs(t)
 		p := newPrototype(t)
-		require.NoError(t, p.db.Exec("INSERT INTO users (id, email) VALUES (?, ?)", "00000000-0000-0000-0000-000000000001", "person@example.com").Error)
+		require.NoError(t, p.db.Exec("INSERT INTO users (id, email, google_sub) VALUES (?, ?, 'original-google-sub')", "00000000-0000-0000-0000-000000000001", "person@example.com").Error)
 		state, cookie, _ := p.beginGoogle(t)
 		logs.Reset()
 		path := "/auth/callback?state=" + url.QueryEscape(state) + "&code=valid"

@@ -259,14 +259,13 @@ func (s *Store) GetPrivateClaimsFromScopes(ctx context.Context, userID, _ string
 }
 
 // FindOrCreateGoogleUser is called by our Google callback, not by op.Storage.
-// It finds a user by Google's stable subject, updates a changed verified email,
-// or creates a user with the default user role. An email match without a
-// matching subject requires explicit linking instead of silently joining accounts.
+// Google's stable subject identifies returning users. A verified email can
+// link an imported user once. Only newly created users get the default role.
 func (s *Store) FindOrCreateGoogleUser(ctx context.Context, subject, email string) (string, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
 	if subject == "" || email == "" {
 		return "", errors.New("missing verified Google identity")
 	}
-	email = strings.ToLower(strings.TrimSpace(email))
 	var id string
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var u user
@@ -281,8 +280,12 @@ func (s *Store) FindOrCreateGoogleUser(ctx context.Context, subject, email strin
 				id = candidate.ID
 				return tx.Create(&userRole{UserID: id, Role: "user"}).Error
 			}
-			// A concurrent sign-in may have created this subject. An email
-			// conflict alone must never grant access to the existing account.
+			// Check and set the link in one write so a competing sign-in
+			// cannot overwrite it. Then look up whichever user owns this subject.
+			if err := tx.Model(&user{}).Where("email = ? AND google_sub IS NULL", email).
+				Update("google_sub", subject).Error; err != nil {
+				return err
+			}
 			err = tx.Where("google_sub = ?", subject).First(&u).Error
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrAccountLinkRequired
