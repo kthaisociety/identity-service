@@ -4,9 +4,9 @@ package handlers
 import (
 	"context"
 	"crypto/subtle"
+	_ "embed"
 	"errors"
-	"fmt"
-	"html"
+	"html/template"
 	"io"
 	"log/slog"
 	"net"
@@ -52,6 +52,7 @@ type Deps struct {
 // our handlers identify the user through an existing session or Google.
 func NewPublicRouter(d Deps) *gin.Engine {
 	r := gin.New()
+	r.SetHTMLTemplate(template.Must(template.New("error").Parse(errorPageHTML)))
 	// Trust only the proxy addresses resolved at startup. nil uses the TCP peer.
 	if err := r.SetTrustedProxies(d.TrustedProxies); err != nil {
 		panic("invalid trusted proxy address")
@@ -179,8 +180,8 @@ func reject(c *gin.Context, status int, category string) {
 	c.AbortWithStatus(status)
 }
 
-const errorPageHTML = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s — KTH AI Society</title><style>body{font-family:system-ui,sans-serif;max-width:34rem;margin:4rem auto;padding:0 1.25rem;line-height:1.5;color:#111}h1{font-size:1.35rem}</style></head><body><h1>%s</h1><p>%s</p></body></html>`
+//go:embed error.html
+var errorPageHTML string
 
 // rejectPage renders a minimal static HTML error page for browser-facing
 // sign-in and logout failures without echoing request values or internal errors.
@@ -191,9 +192,10 @@ func rejectPage(c *gin.Context, status int, category, title, message string) {
 	c.Header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
 	c.Header("Referrer-Policy", "no-referrer")
 	c.Header("X-Content-Type-Options", "nosniff")
-	safeTitle := html.EscapeString(title)
-	body := fmt.Sprintf(errorPageHTML, safeTitle, safeTitle, html.EscapeString(message))
-	c.Data(status, "text/html; charset=utf-8", []byte(body))
+	c.HTML(status, "error", gin.H{
+		"Title": title, "Message": message, "Status": status,
+		"ShowSupport": category == "account_link_required",
+	})
 	c.Abort()
 }
 
@@ -368,7 +370,7 @@ func googleCallback(d Deps) gin.HandlerFunc {
 		userID, err := d.AuthStore.FindOrCreateGoogleUser(c.Request.Context(), identity.Subject, identity.Email)
 		if err != nil {
 			if errors.Is(err, oidcprovider.ErrAccountLinkRequired) {
-				rejectPage(c, http.StatusForbidden, "account_link_required", "Account already exists", "An account with this email already exists and must be linked before signing in with Google. Contact KTH AI Society support for help.")
+				rejectPage(c, http.StatusForbidden, "account_link_required", "Account already exists", "This email belongs to an existing account. Contact us to link it to your Google account.")
 				return
 			}
 			rejectPage(c, http.StatusInternalServerError, "user_store_failed", "Sign-in unavailable", "Sign-in is temporarily unavailable. Please try again later.")
@@ -403,22 +405,22 @@ func endSession(d Deps) gin.HandlerFunc {
 		}
 		request, err := op.ParseEndSessionRequest(c.Request, d.Provider.Decoder())
 		if err != nil {
-			rejectPage(c, http.StatusBadRequest, "logout_parse_invalid", "Sign-out failed", "The sign-out request is invalid.")
+			rejectPage(c, http.StatusBadRequest, "logout_parse_invalid", "Sign-out failed", "The sign-out request is invalid. Return to the application and try signing out again.")
 			return
 		}
 		if request.IdTokenHint == "" {
-			rejectPage(c, http.StatusBadRequest, "logout_hint_missing", "Sign-out failed", "The sign-out request is invalid.")
+			rejectPage(c, http.StatusBadRequest, "logout_hint_missing", "Sign-out failed", "The sign-out request is invalid. Return to the application and try signing out again.")
 			return
 		}
 		// The provider normally installs this context value in ServeHTTP. We
 		// validate here before deleting anything, so supply its configured issuer.
 		validated, err := op.ValidateEndSessionRequest(op.ContextWithIssuer(c.Request.Context(), d.Issuer), request, d.Provider)
 		if err != nil {
-			rejectPage(c, http.StatusBadRequest, "logout_request_invalid", "Sign-out failed", "The sign-out request is invalid.")
+			rejectPage(c, http.StatusBadRequest, "logout_request_invalid", "Sign-out failed", "The sign-out request is invalid. Return to the application and try signing out again.")
 			return
 		}
 		if validated.UserID == "" || validated.ClientID == "" {
-			rejectPage(c, http.StatusBadRequest, "logout_context_invalid", "Sign-out failed", "The sign-out request is invalid.")
+			rejectPage(c, http.StatusBadRequest, "logout_context_invalid", "Sign-out failed", "The sign-out request is invalid. Return to the application and try signing out again.")
 			return
 		}
 		value, _ := c.Cookie(sessionCookie)
@@ -428,7 +430,7 @@ func endSession(d Deps) gin.HandlerFunc {
 			case err == nil, errors.Is(err, oidcprovider.ErrLogoutSessionMissing):
 				// A valid request can finish after the identity cookie expires.
 			case errors.Is(err, oidcprovider.ErrLogoutSessionMismatch):
-				rejectPage(c, http.StatusBadRequest, "logout_session_invalid", "Sign-out failed", "This sign-out request does not match your current session.")
+				rejectPage(c, http.StatusBadRequest, "logout_session_invalid", "Sign-out failed", "This sign-out request does not match your current session. Return to the application and try signing out again.")
 				return
 			default:
 				rejectPage(c, http.StatusInternalServerError, "logout_store_failed", "Sign-out unavailable", "Sign-out is temporarily unavailable. Please try again later.")

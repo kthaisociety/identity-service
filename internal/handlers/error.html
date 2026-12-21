@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}} — KTH AI Society</title>
+  <style>
+    :root { --blue: #1751a6; font-family: Arial, Helvetica, sans-serif; color: #101725; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; min-height: 100svh; display: flex; flex-direction: column; }
+    header, main { padding-inline: clamp(1.25rem, 5vw, 5rem); }
+    header { padding-block: 1.6rem; }
+    .brand { display: flex; gap: .28em; align-items: center; color: var(--blue);
+      font-size: clamp(1.35rem, 4vw, 2rem); font-weight: bold; letter-spacing: -.05em; }
+    .brand svg { width: 1.08em; height: auto; }
+    main { flex: 1; display: grid; justify-items: center; align-content: center;
+      text-align: center; padding-block: 2rem max(3rem, 12vh); }
+    .art { position: relative; display: grid; place-items: center; color: var(--blue); }
+    .art::before { content: ""; position: absolute; width: min(94vw, 56rem); height: 165%;
+      background: radial-gradient(#1751a642 1px, transparent 1.2px) center / 16px 16px;
+      mask-image: radial-gradient(ellipse, black, transparent 70%); }
+    .art svg { position: relative; width: clamp(9rem, 25vh, 14rem); height: auto; }
+    h1 { margin: 1.6rem 0 0; font-size: clamp(2.15rem, 5vw, 3.75rem);
+      line-height: 1.05; letter-spacing: -.05em; hyphens: none; text-wrap: balance; }
+    p { margin: 1.2rem 0 0; max-width: 29rem; color: #495569; font-size: clamp(1rem, 2vw, 1.15rem);
+      line-height: 1.55; text-wrap: pretty; }
+    a { display: inline-flex; gap: .7rem; align-items: center; margin-top: 2rem; min-height: 3rem; padding: .8rem 1.4rem;
+      background: var(--blue); color: white; border-radius: 2rem; text-decoration: none; font-weight: bold; }
+    a:hover { background: #103c7d; }
+    a:focus-visible { outline: 3px solid var(--blue); outline-offset: 4px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <!-- Logo from landingpage-frontend/public/kthais-logo.svg -->
+      <svg width="36" height="36" aria-hidden="true" viewBox="0 0 902 908" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <path d="M770 132.788C685.055 47.3365 571.389 0 451 0C330.611 0 217.556 47.3365 132 132.788C47.0558 218.24 0 332.586 0 453.694C0 574.802 47.0558 688.533 132 774.6C216.945 860.052 330.611 907.389 451 907.389C571.389 907.389 684.444 860.052 770 774.6C854.944 689.148 902 574.802 902 453.694C902 332.586 854.944 218.855 770 132.788ZM568.945 809.027C521.889 791.813 492.556 723.575 484 612.303L482.167 574.802C477.889 494.883 477.889 413.12 482.167 333.201L484 295.7C492.556 184.428 522.5 116.19 568.945 98.9765C614.778 81.7632 678.333 112.501 752.889 186.888C768.167 202.257 782.222 219.47 794.444 237.913C834.167 302.463 854.944 377.464 854.944 453.694C854.944 529.925 834.167 604.926 795.056 669.476C782.833 688.533 768.778 705.747 753.5 720.501C677.722 795.502 614.167 825.625 568.945 809.027ZM420.445 574.802L418.611 612.303C410.055 723.575 380.111 791.813 333.667 809.027C287.833 826.24 224.278 795.502 149.722 721.116C134.444 705.747 120.389 688.533 108.167 670.091C68.4445 605.541 47.667 530.539 47.667 454.309C47.667 378.078 68.4446 303.078 107.556 238.528C119.778 219.47 133.833 202.257 149.111 187.502C210.222 126.641 264 94.6733 306.778 94.6733C315.944 94.6733 325.111 95.9027 333.055 98.9765C380.111 116.19 409.444 184.428 418 295.7L419.833 333.201C424.111 413.12 424.111 494.269 420.445 574.802Z" fill="#1751A6"/>
+      </svg>
+      AI Society
+    </div>
+  </header>
+  <main>
+    <div class="art" aria-hidden="true">
+      <svg viewBox="-112 -112 224 224" fill="none" stroke="currentColor">
+        <circle r="110" fill="#f3f8ff" stroke="none"/>
+        <g stroke-width=".9" stroke-opacity=".68">
+          <g id="orbits">
+            <ellipse id="orbit" rx="100" ry="49"/>
+            <use href="#orbit" transform="rotate(10)"/>
+            <use href="#orbit" transform="rotate(20)"/>
+            <use href="#orbit" transform="rotate(30)"/>
+            <use href="#orbit" transform="rotate(40)"/>
+            <use href="#orbit" transform="rotate(50)"/>
+          </g>
+          <use href="#orbits" transform="rotate(60)"/>
+          <use href="#orbits" transform="rotate(120)"/>
+        </g>
+        <circle r="46" fill="white" stroke="none"/>
+        <g stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
+          {{if eq .Status 429}}
+          <circle r="21"/><path d="M0 -12V0L9 5"/>
+          {{else if ge .Status 500}}
+          <path d="M-18 11A11 11 0 0 1-15 -11A16 16 0 0 1 15 -7A10 10 0 0 1 18 12M0 0V10M0 18v.5"/>
+          {{else}}
+          <path d="M0 -23Q10 -16 19 -15V-1Q19 14 0 24Q-19 14 -19 -1V-15Q-10 -16 0 -23Z"/>
+          <path d="M0 -8V2M0 10v.5"/>
+          {{end}}
+        </g>
+      </svg>
+    </div>
+    <h1>{{.Title}}</h1>
+    <p>{{.Message}}</p>
+    {{if .ShowSupport}}
+    <a href="mailto:contact@kthais.com">Contact support
+      <svg aria-hidden="true" width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+        <path d="M4 14 14 4M4 4h10v10"/>
+      </svg>
+    </a>
+    {{end}}
+  </main>
+</body>
+</html>
