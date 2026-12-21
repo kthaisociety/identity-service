@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
+	"gorm.io/gorm"
 )
 
 func testStore(t *testing.T) *Store {
@@ -305,6 +306,14 @@ func TestConcurrentLogoutAndRefreshLeavesNoLiveToken(t *testing.T) {
 	} else {
 		require.ErrorIs(t, result.err, op.ErrInvalidRefreshToken)
 	}
+}
+
+func TestAuthRequestForBrowserRejectsMalformedID(t *testing.T) {
+	s := testStore(t)
+	binding, err := NewBrowserBinding()
+	require.NoError(t, err)
+	_, err = s.AuthRequestForBrowser(t.Context(), "\x00", binding)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 }
 
 func TestRevokingUsedRefreshTokenEndsItsChain(t *testing.T) {

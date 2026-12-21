@@ -4,7 +4,9 @@ package handlers
 import (
 	"context"
 	"crypto/subtle"
+	_ "embed"
 	"errors"
+	"html/template"
 	"io"
 	"log/slog"
 	"net"
@@ -50,6 +52,7 @@ type Deps struct {
 // our handlers identify the user through an existing session or Google.
 func NewPublicRouter(d Deps) *gin.Engine {
 	r := gin.New()
+	r.SetHTMLTemplate(template.Must(template.New("error").Parse(errorPageHTML)))
 	// Trust only the proxy addresses resolved at startup. nil uses the TCP peer.
 	if err := r.SetTrustedProxies(d.TrustedProxies); err != nil {
 		panic("invalid trusted proxy address")
@@ -97,7 +100,7 @@ func NewPublicRouter(d Deps) *gin.Engine {
 			id := c.Query("id")
 			browserValue, _ := c.Cookie(browserCookieName(d, id))
 			if _, err := d.AuthStore.AuthRequestForBrowser(c.Request.Context(), id, browserValue); err != nil {
-				reject(c, http.StatusBadRequest, "authorization_browser_mismatch")
+				rejectPage(c, http.StatusBadRequest, "authorization_browser_mismatch", "Sign-in expired", "This sign-in session is no longer valid. Return to the application to try again.")
 				return
 			}
 			ctx := oidcprovider.WithBrowserBinding(c.Request.Context(), browserValue)
@@ -159,9 +162,8 @@ func signInRateLimit(store *oidcprovider.Store) gin.HandlerFunc {
 		ip := net.ParseIP(c.ClientIP()).String()
 		wait := store.SignInRetryAfter(c.Request.Context(), c.FullPath(), ip)
 		if wait > 0 {
-			c.Header("Cache-Control", "no-store")
 			c.Header("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
-			reject(c, http.StatusTooManyRequests, "sign_in_rate_limited")
+			rejectPage(c, http.StatusTooManyRequests, "sign_in_rate_limited", "Too many sign-in attempts", "Please wait a minute before trying again.")
 		}
 	}
 }
@@ -176,6 +178,25 @@ func markFailure(c *gin.Context, category string) {
 func reject(c *gin.Context, status int, category string) {
 	markFailure(c, category)
 	c.AbortWithStatus(status)
+}
+
+//go:embed error.html
+var errorPageHTML string
+
+// rejectPage renders a minimal static HTML error page for browser-facing
+// sign-in and logout failures without echoing request values or internal errors.
+func rejectPage(c *gin.Context, status int, category, title, message string) {
+	markFailure(c, category)
+	c.Header("Cache-Control", "no-store")
+	c.Header("X-Frame-Options", "DENY")
+	c.Header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+	c.Header("Referrer-Policy", "no-referrer")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.HTML(status, "error", gin.H{
+		"Title": title, "Message": message, "Status": status,
+		"ShowSupport": category == "account_link_required",
+	})
+	c.Abort()
 }
 
 // postOnly rejects unsupported methods and URL queries before any handler
@@ -279,15 +300,14 @@ func login(d Deps) gin.HandlerFunc {
 		browserValue, _ := c.Cookie(browserCookieName(d, id))
 		request, err := d.AuthStore.AuthRequestForBrowser(c.Request.Context(), id, browserValue)
 		if err != nil || request.Done() {
-			markFailure(c, "login_request_invalid")
-			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid login request"})
+			rejectPage(c, http.StatusBadRequest, "login_request_invalid", "Sign-in expired", "This sign-in session is no longer valid. Return to the application to try again.")
 			return
 		}
 		c.Request = c.Request.WithContext(oidcprovider.WithBrowserBinding(c.Request.Context(), browserValue))
 		if cookie, err := c.Cookie(sessionCookie); err == nil {
 			if userID, authTime, err := d.AuthStore.SessionUser(c.Request.Context(), cookie); err == nil {
 				if err := d.AuthStore.CompleteSessionLogin(c.Request.Context(), id, userID, authTime); err != nil {
-					reject(c, http.StatusInternalServerError, "session_store_failed")
+					rejectPage(c, http.StatusInternalServerError, "session_store_failed", "Sign-in unavailable", "Sign-in is temporarily unavailable. Please try again later.")
 					return
 				}
 				// The browser returns to ZITADEL to finish this app's request.
@@ -297,7 +317,7 @@ func login(d Deps) gin.HandlerFunc {
 		}
 		state, err := d.AuthStore.BeginGoogle(c.Request.Context(), id)
 		if err != nil {
-			reject(c, http.StatusInternalServerError, "google_state_store_failed")
+			rejectPage(c, http.StatusInternalServerError, "google_state_store_failed", "Sign-in unavailable", "Sign-in is temporarily unavailable. Please try again later.")
 			return
 		}
 		c.Redirect(http.StatusFound, d.Google.AuthURL(state))
@@ -311,49 +331,59 @@ func login(d Deps) gin.HandlerFunc {
 // and redirects the browser to ZITADEL's /authorize/callback.
 func googleCallback(d Deps) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		switch c.Query("error") {
+		case "access_denied":
+			rejectPage(c, http.StatusBadRequest, "google_consent_declined", "Sign-in cancelled", "You can close this tab or return to the application to try signing in again.")
+			return
+		case "":
+			// Continue with the authorization code below.
+		default:
+			rejectPage(c, http.StatusBadRequest, "google_callback_invalid", "Sign-in failed", "Google could not complete sign-in. Return to the application to try again.")
+			return
+		}
 		state, code := c.Query("state"), c.Query("code")
 		if state == "" || code == "" {
-			reject(c, http.StatusBadRequest, "google_callback_invalid")
+			rejectPage(c, http.StatusBadRequest, "google_callback_invalid", "Sign-in failed", "The sign-in response was incomplete. Return to the application to try again.")
 			return
 		}
 		id, err := d.AuthStore.AuthRequestIDByGoogleState(c.Request.Context(), state)
 		if err != nil {
-			reject(c, http.StatusBadRequest, "google_state_invalid")
+			rejectPage(c, http.StatusBadRequest, "google_state_invalid", "Sign-in expired", "This sign-in session is no longer valid. Return to the application to try again.")
 			return
 		}
 		browserValue, err := c.Cookie(browserCookieName(d, id))
 		if err != nil || browserValue == "" {
-			reject(c, http.StatusBadRequest, "google_cookie_missing")
+			rejectPage(c, http.StatusBadRequest, "google_cookie_missing", "Sign-in expired", "This sign-in session is no longer valid. Return to the application to try again.")
 			return
 		}
 		if _, err := d.AuthStore.RequestIDForGoogleState(c.Request.Context(), state, browserValue); err != nil {
-			reject(c, http.StatusBadRequest, "google_state_mismatch")
+			rejectPage(c, http.StatusBadRequest, "google_state_mismatch", "Sign-in expired", "This sign-in session is no longer valid. Return to the application to try again.")
 			return
 		}
 		c.Request = c.Request.WithContext(oidcprovider.WithBrowserBinding(c.Request.Context(), browserValue))
 		// This is Google's code; ZITADEL creates the separate app code later.
 		identity, err := d.Google.Exchange(c.Request.Context(), code)
 		if err != nil {
-			reject(c, http.StatusUnauthorized, "google_exchange_failed")
+			rejectPage(c, http.StatusUnauthorized, "google_exchange_failed", "Sign-in failed", "Google sign-in could not be verified. Return to the application to try again.")
 			return
 		}
 		userID, err := d.AuthStore.FindOrCreateGoogleUser(c.Request.Context(), identity.Subject, identity.Email)
 		if err != nil {
-			category := "user_store_failed"
 			if errors.Is(err, oidcprovider.ErrAccountLinkRequired) {
-				category = "account_link_required"
+				rejectPage(c, http.StatusForbidden, "account_link_required", "Account already exists", "This email belongs to an existing account. Email us for help linking it to your Google account.")
+				return
 			}
-			reject(c, http.StatusForbidden, category)
+			rejectPage(c, http.StatusInternalServerError, "user_store_failed", "Sign-in unavailable", "Sign-in is temporarily unavailable. Please try again later.")
 			return
 		}
 		id, authTime, err := d.AuthStore.CompleteGoogle(c.Request.Context(), state, userID)
 		if err != nil {
-			reject(c, http.StatusBadRequest, "google_state_complete_failed")
+			rejectPage(c, http.StatusBadRequest, "google_state_complete_failed", "Sign-in expired", "This sign-in session is no longer valid. Return to the application to try again.")
 			return
 		}
 		value, err := d.AuthStore.CreateSession(c.Request.Context(), userID, authTime)
 		if err != nil {
-			reject(c, http.StatusInternalServerError, "session_store_failed")
+			rejectPage(c, http.StatusInternalServerError, "session_store_failed", "Sign-in unavailable", "Sign-in is temporarily unavailable. Please try again later.")
 			return
 		}
 		http.SetCookie(c.Writer, identityCookie(d, sessionCookie, value, "/", int(oidcprovider.SessionLifetime.Seconds())))
@@ -370,27 +400,27 @@ func endSession(d Deps) gin.HandlerFunc {
 		switch c.GetHeader("Sec-Fetch-Site") {
 		case "same-origin", "same-site", "none":
 		default:
-			reject(c, http.StatusForbidden, "logout_cross_site")
+			rejectPage(c, http.StatusForbidden, "logout_cross_site", "Sign-out blocked", "This sign-out request could not be verified. Return to the application to sign out.")
 			return
 		}
 		request, err := op.ParseEndSessionRequest(c.Request, d.Provider.Decoder())
 		if err != nil {
-			reject(c, http.StatusBadRequest, "logout_parse_invalid")
+			rejectPage(c, http.StatusBadRequest, "logout_parse_invalid", "Sign-out failed", "The sign-out request is invalid. Return to the application and try signing out again.")
 			return
 		}
 		if request.IdTokenHint == "" {
-			reject(c, http.StatusBadRequest, "logout_hint_missing")
+			rejectPage(c, http.StatusBadRequest, "logout_hint_missing", "Sign-out failed", "The sign-out request is invalid. Return to the application and try signing out again.")
 			return
 		}
 		// The provider normally installs this context value in ServeHTTP. We
 		// validate here before deleting anything, so supply its configured issuer.
 		validated, err := op.ValidateEndSessionRequest(op.ContextWithIssuer(c.Request.Context(), d.Issuer), request, d.Provider)
 		if err != nil {
-			reject(c, http.StatusBadRequest, "logout_request_invalid")
+			rejectPage(c, http.StatusBadRequest, "logout_request_invalid", "Sign-out failed", "The sign-out request is invalid. Return to the application and try signing out again.")
 			return
 		}
 		if validated.UserID == "" || validated.ClientID == "" {
-			reject(c, http.StatusBadRequest, "logout_context_invalid")
+			rejectPage(c, http.StatusBadRequest, "logout_context_invalid", "Sign-out failed", "The sign-out request is invalid. Return to the application and try signing out again.")
 			return
 		}
 		value, _ := c.Cookie(sessionCookie)
@@ -400,10 +430,10 @@ func endSession(d Deps) gin.HandlerFunc {
 			case err == nil, errors.Is(err, oidcprovider.ErrLogoutSessionMissing):
 				// A valid request can finish after the identity cookie expires.
 			case errors.Is(err, oidcprovider.ErrLogoutSessionMismatch):
-				reject(c, http.StatusBadRequest, "logout_session_invalid")
+				rejectPage(c, http.StatusBadRequest, "logout_session_invalid", "Sign-out failed", "This sign-out request does not match your current session. Return to the application and try signing out again.")
 				return
 			default:
-				reject(c, http.StatusInternalServerError, "logout_store_failed")
+				rejectPage(c, http.StatusInternalServerError, "logout_store_failed", "Sign-out unavailable", "Sign-out is temporarily unavailable. Please try again later.")
 				return
 			}
 		}

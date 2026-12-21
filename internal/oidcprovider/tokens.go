@@ -208,8 +208,11 @@ func (s *Store) TokenRequestByRefreshToken(ctx context.Context, value string) (o
 func (s *Store) GetRefreshTokenInfo(ctx context.Context, clientID, value string) (string, string, error) {
 	var row refreshToken
 	err := s.db.WithContext(ctx).First(&row, "token_hash = ? AND client_id = ?", hash(value), clientID).Error
-	if err != nil {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", "", op.ErrInvalidRefreshToken
+	}
+	if err != nil {
+		return "", "", oidc.ErrServerError()
 	}
 	return row.UserID, row.TokenHash, nil
 }
@@ -247,7 +250,7 @@ func (s *Store) RevokeToken(ctx context.Context, tokenIDOrValue, userID, clientI
 		return tx.Model(&family).Update("revoked_at", time.Now().UTC()).Error
 	})
 	if err != nil {
-		return oidc.ErrServerError().WithParent(err)
+		return oidc.ErrServerError()
 	}
 	return nil
 }
