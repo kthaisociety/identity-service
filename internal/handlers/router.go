@@ -333,7 +333,7 @@ func googleCallback(d Deps) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		switch c.Query("error") {
 		case "access_denied":
-			rejectPage(c, http.StatusBadRequest, "google_consent_declined", "Sign-in cancelled", "You cancelled Google sign-in. Return to the application to try again.")
+			rejectPage(c, http.StatusBadRequest, "google_consent_declined", "Sign-in cancelled", "You can close this tab or return to the application to try signing in again.")
 			return
 		case "":
 			// Continue with the authorization code below.
@@ -370,7 +370,7 @@ func googleCallback(d Deps) gin.HandlerFunc {
 		userID, err := d.AuthStore.FindOrCreateGoogleUser(c.Request.Context(), identity.Subject, identity.Email)
 		if err != nil {
 			if errors.Is(err, oidcprovider.ErrAccountLinkRequired) {
-				rejectPage(c, http.StatusForbidden, "account_link_required", "Account already exists", "This email belongs to an existing account. Contact us to link it to your Google account.")
+				rejectPage(c, http.StatusForbidden, "account_link_required", "Account already exists", "This email belongs to an existing account. Email us for help linking it to your Google account.")
 				return
 			}
 			rejectPage(c, http.StatusInternalServerError, "user_store_failed", "Sign-in unavailable", "Sign-in is temporarily unavailable. Please try again later.")
