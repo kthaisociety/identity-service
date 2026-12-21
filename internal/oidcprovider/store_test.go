@@ -50,7 +50,7 @@ func mustPKCS8(t *testing.T, key *rsa.PrivateKey) []byte {
 	return der
 }
 
-func TestGoogleUsersUseStableSubjectAndNeverAutoLinkEmail(t *testing.T) {
+func TestGoogleUsersUseStableSubjectAndRejectRelinking(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 	id, err := s.FindOrCreateGoogleUser(ctx, "google-1", "PERSON@EXAMPLE.COM")
@@ -62,8 +62,9 @@ func TestGoogleUsersUseStableSubjectAndNeverAutoLinkEmail(t *testing.T) {
 	var roles []userRole
 	require.NoError(t, s.db.Find(&roles, "user_id = ?", id).Error)
 	require.Equal(t, []userRole{{UserID: id, Role: "user"}}, roles)
-	_, err = s.FindOrCreateGoogleUser(ctx, "other-google-sub", "person@example.com")
+	denied, err := s.FindOrCreateGoogleUser(ctx, "other-google-sub", "person@example.com")
 	require.ErrorIs(t, err, ErrAccountLinkRequired)
+	require.Empty(t, denied)
 
 	updated, err := s.FindOrCreateGoogleUser(ctx, "google-1", "updated@example.com")
 	require.NoError(t, err)
@@ -71,12 +72,112 @@ func TestGoogleUsersUseStableSubjectAndNeverAutoLinkEmail(t *testing.T) {
 	var saved user
 	require.NoError(t, s.db.First(&saved, "id = ?", id).Error)
 	require.Equal(t, "updated@example.com", saved.Email)
+	require.Equal(t, "google-1", saved.GoogleSub)
+}
 
-	// An imported account without a Google subject must keep its UUID until an
-	// explicit linking policy is agreed; matching email alone is insufficient.
-	require.NoError(t, s.db.Exec("INSERT INTO users (id, email) VALUES (?, ?)", "00000000-0000-0000-0000-000000000002", "imported@example.com").Error)
-	_, err = s.FindOrCreateGoogleUser(ctx, "new-google-sub", "imported@example.com")
+func seedImportedUser(t *testing.T, s *Store, email string) string {
+	t.Helper()
+	id := uuid.NewString()
+	require.NoError(t, s.db.Exec("INSERT INTO users (id, email) VALUES (?, ?)", id, email).Error)
+	require.NoError(t, s.db.Create(&userRole{UserID: id, Role: "admin"}).Error)
+	return id
+}
+
+func TestImportedUserLinksOnlyOnce(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	id := seedImportedUser(t, s, "person@example.com")
+	other := seedImportedUser(t, s, "other@example.com")
+
+	got, err := s.FindOrCreateGoogleUser(ctx, "google-1", "PERSON@EXAMPLE.COM")
+	require.NoError(t, err)
+	require.Equal(t, id, got)
+	var linked user
+	require.NoError(t, s.db.First(&linked, "id = ?", id).Error)
+	require.Equal(t, "google-1", linked.GoogleSub)
+
+	denied, err := s.FindOrCreateGoogleUser(ctx, "google-2", "person@example.com")
 	require.ErrorIs(t, err, ErrAccountLinkRequired)
+	require.Empty(t, denied)
+	again, err := s.FindOrCreateGoogleUser(ctx, "google-1", "person@example.com")
+	require.NoError(t, err)
+	require.Equal(t, id, again)
+
+	var users []user
+	require.NoError(t, s.db.Find(&users).Error)
+	require.Len(t, users, 2)
+	require.NoError(t, s.db.First(&user{}, "id = ? AND google_sub IS NULL", other).Error)
+	var roles []userRole
+	require.NoError(t, s.db.Find(&roles, "user_id = ?", id).Error)
+	require.Equal(t, []userRole{{UserID: id, Role: "admin"}}, roles)
+}
+
+func TestImportedUserRequiresNullSubject(t *testing.T) {
+	s := testStore(t)
+	id := seedImportedUser(t, s, "person@example.com")
+	// A Go string's zero value cannot distinguish SQL NULL from an empty string.
+	require.NoError(t, s.db.Exec("UPDATE users SET google_sub = '' WHERE id = ?", id).Error)
+	got, err := s.FindOrCreateGoogleUser(t.Context(), "google-1", "person@example.com")
+	require.ErrorIs(t, err, ErrAccountLinkRequired)
+	require.Empty(t, got)
+	require.NoError(t, s.db.First(&user{}, "id = ? AND google_sub = ''", id).Error)
+}
+
+func TestConcurrentImportedUserLink(t *testing.T) {
+	for _, tc := range []struct{ name, secondSubject string }{
+		{"same Google account", "google-1"},
+		{"different Google accounts", "google-2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testStore(t)
+			const email = "person@example.com"
+			id := seedImportedUser(t, s, email)
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+
+			// Hold both sign-ins immediately before they try to link the same row.
+			var ready atomic.Int32
+			start := make(chan struct{})
+			require.NoError(t, s.db.Callback().Update().Before("gorm:update").Register("test:wait_for_link", func(tx *gorm.DB) {
+				if tx.Statement.Table != "users" {
+					return
+				}
+				if ready.Add(1) == 2 {
+					close(start)
+				}
+				select {
+				case <-start:
+				case <-ctx.Done():
+					tx.AddError(ctx.Err())
+				}
+			}))
+
+			subjects := [2]string{"google-1", tc.secondSubject}
+			var ids [2]string
+			var errs [2]error
+			var wg sync.WaitGroup
+			for i, subject := range subjects {
+				wg.Go(func() {
+					ids[i], errs[i] = s.FindOrCreateGoogleUser(ctx, subject, email)
+				})
+			}
+			wg.Wait()
+			require.NoError(t, ctx.Err())
+			require.EqualValues(t, 2, ready.Load())
+			var saved user
+			require.NoError(t, s.db.First(&saved, "id = ?", id).Error)
+			require.Contains(t, subjects, saved.GoogleSub)
+			for i, subject := range subjects {
+				if subject == saved.GoogleSub {
+					require.NoError(t, errs[i])
+					require.Equal(t, id, ids[i])
+				} else {
+					require.ErrorIs(t, errs[i], ErrAccountLinkRequired)
+					require.Empty(t, ids[i])
+				}
+			}
+		})
+	}
 }
 
 func TestConcurrentFirstGoogleSignIn(t *testing.T) {
