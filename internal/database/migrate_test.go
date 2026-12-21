@@ -14,6 +14,14 @@ import (
 	"github.com/kthaisociety/identity-service/internal/database/databasetest"
 )
 
+func TestOpenDoesNotLeakMalformedPassword(t *testing.T) {
+	// Invalid percent-encoding triggers pgx URL parsing failure before any network call
+	// and leaks the unredacted password fragment in the raw driver error.
+	_, err := database.Open(context.Background(), "postgres://identity:p@ssword-sentinel%zz@127.0.0.1:5437/identity")
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "ssword-sentinel")
+}
+
 func TestMigrationsApplyToAnEmptyDatabaseAndRerunAsANoOp(t *testing.T) {
 	db := databasetest.Open(t)
 

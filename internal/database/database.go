@@ -3,6 +3,7 @@ package database
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -17,7 +18,9 @@ func Open(ctx context.Context, url string) (*gorm.DB, error) {
 	// handle errors without logging queries or personal data.
 	db, err := gorm.Open(postgres.Open(url), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
-		return nil, fmt.Errorf("opening database: %w", err)
+		// Never wrap raw driver errors here: pgx parse errors can retain
+		// fragments of malformed DATABASE_URL passwords.
+		return nil, errors.New("opening database: check DATABASE_URL and connectivity")
 	}
 	if err := Ping(ctx, db); err != nil {
 		return nil, err
