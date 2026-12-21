@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
 	"github.com/redis/go-redis/v9"
 	"github.com/redis/go-redis/v9/logging"
@@ -26,6 +27,7 @@ import (
 )
 
 func main() {
+	gin.SetMode(gin.ReleaseMode)
 	// The provider library uses slog.Default for its protocol errors. Keep
 	// those records useful without printing raw error objects or request data.
 	slog.SetDefault(safelog.New(os.Stderr))

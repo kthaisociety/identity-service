@@ -16,6 +16,9 @@ func New(store *Store, key [32]byte, cfg *config.Config) (*op.Provider, error) {
 	// these routes only on the internal listener, so advertise their internal
 	// URLs while keeping the route paths and public issuer unchanged (ADR 0011).
 	options := []op.Option{
+		// Avoid ZITADEL's legacy CFB fallback interpreting opaque refresh
+		// tokens as encrypted access tokens during revocation.
+		op.WithCrypto(op.NewAES256GCMCrypto(key, "identity-v1")),
 		// Disable provider-wide credentialed CORS. Gin opts in only public metadata.
 		op.WithCORSOptions(nil),
 		op.WithCustomTokenEndpoint(op.NewEndpointWithURL("/oauth/token", cfg.InternalOrigin+"/oauth/token")),
@@ -26,8 +29,6 @@ func New(store *Store, key [32]byte, cfg *config.Config) (*op.Provider, error) {
 		options = append(options, op.WithAllowInsecure())
 	}
 	return op.NewProvider(&op.Config{
-		CryptoKey:                key,
-		CryptoKeyId:              "identity-v1",
 		DefaultLogoutRedirectURI: cfg.Issuer + "/signed-out",
 		CodeMethodS256:           true,
 		GrantTypeRefreshToken:    true,

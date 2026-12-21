@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/kthaisociety/identity-service/internal/oidcprovider"
+	"github.com/zitadel/oidc/v3/pkg/oidc"
 )
 
 // tokenResponseBuffer holds the provider's small JSON response until we know
@@ -41,6 +44,17 @@ func tokenEndpoint(provider http.Handler) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
 		defer cancel()
+		// ZITADEL returns a generic 500 for unsupported JWT authentication on
+		// refresh. Its decoder accepts case variants and repeated form keys.
+		r := c.Request
+		if r.FormValue("grant_type") == string(oidc.GrantTypeRefreshToken) {
+			for name, values := range r.Form {
+				if strings.EqualFold(name, "client_assertion_type") && slices.Contains(values, oidc.ClientAssertionTypeJWTAssertion) {
+					c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid_client"})
+					return
+				}
+			}
+		}
 		ctx, state := oidcprovider.TrackTokenRequest(ctx)
 		ctx = oidcprovider.WithReplayHook(ctx, func(category string) {
 			markFailure(c, category)

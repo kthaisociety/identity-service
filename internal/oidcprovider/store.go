@@ -150,7 +150,7 @@ func hash(value string) string {
 func (s *Store) GetClientByClientID(_ context.Context, id string) (op.Client, error) {
 	c, ok := s.clients[id]
 	if !ok {
-		return nil, errors.New("unknown client")
+		return nil, oidc.ErrInvalidClient()
 	}
 	return c, nil
 }

@@ -187,7 +187,7 @@ func (s *Store) CreateAuthRequest(ctx context.Context, incoming *oidc.AuthReques
 		UserID: userID, BrowserHash: browserHash, CreatedAt: time.Now().UTC(),
 	}
 	if err := s.db.WithContext(ctx).Create(a).Error; err != nil {
-		return nil, err
+		return nil, oidc.ErrServerError().WithDescription("unable to store authorization request")
 	}
 	if notify := hooks.Created; notify != nil {
 		notify()
@@ -234,7 +234,7 @@ func validateAuthorizationLimits(ctx context.Context, request *oidc.AuthRequest)
 
 // AuthRequestForBrowser loads a request only for the browser that started it.
 func (s *Store) AuthRequestForBrowser(ctx context.Context, id, value string) (op.AuthRequest, error) {
-	if !ValidBrowserBinding(value) {
+	if !ValidBrowserBinding(value) || uuid.Validate(id) != nil {
 		return nil, gorm.ErrRecordNotFound
 	}
 	var a authRequest
@@ -247,11 +247,20 @@ func (s *Store) AuthRequestForBrowser(ctx context.Context, id, value string) (op
 func (s *Store) AuthRequestByID(ctx context.Context, id string) (op.AuthRequest, error) {
 	browserHash, err := browserHashFromContext(ctx)
 	if err != nil {
-		return nil, err
+		return nil, oidc.ErrInvalidRequest().WithDescription("invalid authorization request")
+	}
+	if uuid.Validate(id) != nil {
+		return nil, oidc.ErrInvalidRequest().WithDescription("invalid authorization request")
 	}
 	var a authRequest
 	err = s.db.WithContext(ctx).First(&a, "id = ? AND browser_hash = ? AND created_at > ?", id, browserHash, time.Now().UTC().Add(-AuthRequestLifetime)).Error
-	return &a, err
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, oidc.ErrInvalidRequest().WithDescription("invalid authorization request")
+	}
+	if err != nil {
+		return nil, oidc.ErrServerError().WithDescription("unable to load authorization request")
+	}
+	return &a, nil
 }
 
 // AuthRequestByCode claims an unused code before validation. Subsequent
@@ -303,10 +312,10 @@ func (s *Store) SaveAuthCode(ctx context.Context, id, code string) error {
 		Where("id = ? AND browser_hash = ? AND done = true AND created_at > ? AND code_hash IS NULL", id, browserHash, time.Now().UTC().Add(-AuthRequestLifetime)).
 		Updates(map[string]any{"code_hash": hash(code), "code_expires_at": expires})
 	if result.Error != nil {
-		return result.Error
+		return oidc.ErrServerError().WithDescription("unable to issue authorization code")
 	}
 	if result.RowsAffected != 1 {
-		return errors.New("authorization request is not ready")
+		return oidc.ErrInvalidRequest().WithDescription("authorization request is not ready")
 	}
 	if notify := authRequestHooks(ctx).CodeSaved; notify != nil {
 		notify()

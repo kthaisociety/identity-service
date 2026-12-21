@@ -639,10 +639,12 @@ func TestRevocationStorageFailureCanBeRetried(t *testing.T) {
 	})
 
 	form := url.Values{"token": {tokens.RefreshToken}, "token_type_hint": {"refresh_token"}}
+	// A failed lookup must stop revocation before the unknown-token fallback.
+	_, _, err := p.provider.Storage().GetRefreshTokenInfo(t.Context(), "app", tokens.RefreshToken)
+	require.ErrorIs(t, err, oidc.ErrServerError())
 	failed := p.request(http.MethodPost, "/revoke", form, nil, "app", "secret")
-	require.GreaterOrEqual(t, failed.Code, http.StatusInternalServerError, failed.Body.String())
-	require.NotContains(t, failed.Body.String(), tokens.RefreshToken)
-	require.NotContains(t, failed.Body.String(), "oidc_refresh_tokens")
+	require.Equal(t, http.StatusInternalServerError, failed.Code)
+	require.JSONEq(t, `{"error":"server_error"}`, failed.Body.String())
 	require.NoError(t, p.db.Exec("ALTER TABLE oidc_refresh_tokens_unavailable RENAME TO oidc_refresh_tokens").Error)
 	restored = true
 
@@ -1061,6 +1063,8 @@ func TestRejectedLogoutPreservesSessionAndRefresh(t *testing.T) {
 			cookie, tokens := p.issueLogoutTokens(t)
 			response := tc.call(p, cookie, tokens.IDToken)
 			require.Equal(t, tc.status, response.Code, response.Body.String())
+			requireErrorPageHeaders(t, response)
+			require.Contains(t, response.Body.String(), "Sign-out")
 			require.Empty(t, response.Header().Values("Set-Cookie"))
 			var sessions, refreshes int64
 			require.NoError(t, p.db.Raw("SELECT count(*) FROM oidc_sessions").Scan(&sessions).Error)
