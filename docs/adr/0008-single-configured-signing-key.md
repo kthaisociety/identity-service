@@ -1,6 +1,6 @@
 # 0008. Use one configured signing key for the prototype
 
-Status: Proposed
+Status: Accepted
 
 ## Context
 Apps verify identity's JWTs against public keys from `/keys`. The first version needs a stable key across restarts, but key rotation is deferred by the agreed prototype scope.
@@ -12,5 +12,5 @@ Store both values as deployment secrets. Local development uses `.env`; deployed
 
 ## Consequences
 - Replacing the signing key immediately invalidates JWTs signed by the old key once apps refresh JWKS. A rotation procedure is future work.
-- Replacing the encryption key can invalidate in-progress authorization requests. It must be kept stable during normal deployments.
+- Keep the encryption key stable across instances and deployments. ZITADEL uses it to generate authorization codes. Identity redeems a code by matching its SHA-256 hash in Postgres without decrypting it, so changing the key alone does not invalidate an outstanding code.
 - Access tokens expire after one hour, limiting the lifetime of an old JWT when a key changes.
