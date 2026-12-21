@@ -5,8 +5,8 @@ Every KTHAIS app signs people in through it ([OIDC](https://openid.net/developer
 and other services manage users and kthais.com Google Workspace accounts through its internal API.
 
 **Status: local sign-in prototype.** It serves OIDC authorization code and refresh flows, Google sign-in,
-roles in JWTs, JWKS, discovery, Postgres-backed SSO sessions and internal access-token status. User management, legacy-user
-import, Workspace administration and app integration are later rollout steps.
+roles in JWTs, JWKS, discovery, Postgres-backed SSO sessions, internal access-token status and website user import.
+User management, Workspace administration and app integration are later rollout steps.
 
 ## Start here
 
@@ -220,6 +220,53 @@ Legacy refresh families without a sign-in become eligible at their absolute expi
 skips locked families and removes up to 1,000 legacy token hashes and 100 empty expired families.
 Staging sessions predating tracking must sign in again. Stop rollout if production clients rely
 on untracked tokens.
+
+## Importing website users
+
+For the staging rehearsal, export active users and roles from the **staging**
+`kthais-backend` database. Never import production users into staging.
+
+This export temporarily skips deactivated accounts. Skipping a user does not prevent them
+from registering again. Before the production migration, Identity must preserve and enforce
+deactivation, and the full import must be rehearsed on staging.
+
+Export JSON from `kthais-backend`'s Postgres:
+
+```sh
+psql "$WEBSITE_DATABASE_URL" -XAtc "
+  SELECT coalesce(json_agg(json_build_object(
+    'id', user_id,
+    'email', email,
+    'roles', roles
+  ) ORDER BY id), '[]'::json)
+  FROM users
+  WHERE deleted_at IS NULL
+    AND deactivated_at IS NULL
+" > website-users.json
+```
+
+Point `DATABASE_URL` at the target identity database for both the staging cleanup and the
+import. On **staging only**, clear any throwaway users created during earlier testing before
+importing (otherwise anyone who already signed in on staging will conflict on a different
+UUID). This `TRUNCATE` is destructive and runs outside the import transaction:
+
+```sh
+psql "$DATABASE_URL" -c "TRUNCATE TABLE users, oidc_auth_requests CASCADE;"
+```
+
+The target identity database must already be initialized (migrated by `identity-service` at
+startup); `import-users` reads `DATABASE_URL` and does not apply schema migrations. Validate
+with `--dry-run` first, then run the import inside the identity container (or locally with
+`go run ./cmd/import-users`):
+
+```sh
+./import-users --dry-run - < website-users.json
+./import-users - < website-users.json
+```
+
+The import preserves existing UUIDs, leaves `google_sub` as `NULL` so each person links once on
+their first verified Google sign-in, and rolls back the entire transaction if any existing user
+has a conflicting UUID, email or role set.
 
 ## Delivery
 

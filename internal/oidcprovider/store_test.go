@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/kthaisociety/identity-service/internal/config"
 	"github.com/kthaisociety/identity-service/internal/database/databasetest"
+	"github.com/kthaisociety/identity-service/internal/userimport"
 	"github.com/stretchr/testify/require"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
@@ -121,6 +122,26 @@ func TestImportedUserRequiresNullSubject(t *testing.T) {
 	require.ErrorIs(t, err, ErrAccountLinkRequired)
 	require.Empty(t, got)
 	require.NoError(t, s.db.First(&user{}, "id = ? AND google_sub = ''", id).Error)
+}
+
+func TestUserImportIntegratesWithGoogleSignIn(t *testing.T) {
+	s := testStore(t)
+	id := uuid.NewString()
+	records, err := userimport.Decode(strings.NewReader(`[{"id":"` + id + `","email":"PERSON@EXAMPLE.COM","roles":["member","admin"]}]`))
+	require.NoError(t, err)
+	_, err = userimport.Run(t.Context(), s.db, records, userimport.Options{})
+	require.NoError(t, err)
+
+	got, err := s.FindOrCreateGoogleUser(t.Context(), "google-1", "person@example.com")
+	require.NoError(t, err)
+	require.Equal(t, id, got)
+
+	_, err = s.FindOrCreateGoogleUser(t.Context(), "google-2", "person@example.com")
+	require.ErrorIs(t, err, ErrAccountLinkRequired)
+
+	var roles []string
+	require.NoError(t, s.db.Raw("SELECT role FROM user_roles WHERE user_id = ? ORDER BY role", id).Scan(&roles).Error)
+	require.Equal(t, []string{"admin", "member"}, roles)
 }
 
 func TestConcurrentImportedUserLink(t *testing.T) {
