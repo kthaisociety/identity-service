@@ -23,6 +23,7 @@ import (
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var ErrAccountLinkRequired = errors.New("existing email needs an explicit Google account link")
@@ -270,32 +271,30 @@ func (s *Store) FindOrCreateGoogleUser(ctx context.Context, subject, email strin
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var u user
 		err := tx.Where("google_sub = ?", subject).First(&u).Error
-		if err == nil {
-			if u.Email != email {
-				if err := tx.Model(&u).Update("email", email).Error; err != nil {
-					return err
-				}
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			candidate := user{ID: uuid.NewString(), Email: email, GoogleSub: subject}
+			result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&candidate)
+			if result.Error != nil {
+				return result.Error
 			}
-			id = u.ID
-			return nil
+			if result.RowsAffected == 1 {
+				id = candidate.ID
+				return tx.Create(&userRole{UserID: id, Role: "user"}).Error
+			}
+			// A concurrent sign-in may have created this subject. An email
+			// conflict alone must never grant access to the existing account.
+			err = tx.Where("google_sub = ?", subject).First(&u).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrAccountLinkRequired
+			}
 		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
+		if err != nil {
 			return err
 		}
-		var existing user
-		err = tx.Where("email = ?", email).First(&existing).Error
-		if err == nil {
-			return ErrAccountLinkRequired
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-		u = user{ID: uuid.NewString(), Email: email, GoogleSub: subject}
-		if err := tx.Create(&u).Error; err != nil {
-			return err
-		}
-		if err := tx.Create(&userRole{UserID: u.ID, Role: "user"}).Error; err != nil {
-			return err
+		if u.Email != email {
+			if err := tx.Model(&u).Update("email", email).Error; err != nil {
+				return err
+			}
 		}
 		id = u.ID
 		return nil

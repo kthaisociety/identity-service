@@ -9,6 +9,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -62,11 +64,70 @@ func TestGoogleUsersUseStableSubjectAndNeverAutoLinkEmail(t *testing.T) {
 	require.Equal(t, []userRole{{UserID: id, Role: "user"}}, roles)
 	_, err = s.FindOrCreateGoogleUser(ctx, "other-google-sub", "person@example.com")
 	require.ErrorIs(t, err, ErrAccountLinkRequired)
+
+	updated, err := s.FindOrCreateGoogleUser(ctx, "google-1", "updated@example.com")
+	require.NoError(t, err)
+	require.Equal(t, id, updated)
+	var saved user
+	require.NoError(t, s.db.First(&saved, "id = ?", id).Error)
+	require.Equal(t, "updated@example.com", saved.Email)
+
 	// An imported account without a Google subject must keep its UUID until an
 	// explicit linking policy is agreed; matching email alone is insufficient.
 	require.NoError(t, s.db.Exec("INSERT INTO users (id, email) VALUES (?, ?)", "00000000-0000-0000-0000-000000000002", "imported@example.com").Error)
 	_, err = s.FindOrCreateGoogleUser(ctx, "new-google-sub", "imported@example.com")
 	require.ErrorIs(t, err, ErrAccountLinkRequired)
+}
+
+func TestConcurrentFirstGoogleSignIn(t *testing.T) {
+	s := testStore(t)
+	const attempts = 20
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	// Hold each transaction just before INSERT so all callers see a missing
+	// user. Starting goroutines together alone could result in serial logins.
+	var ready atomic.Int32
+	start := make(chan struct{})
+	require.NoError(t, s.db.Callback().Create().Before("gorm:create").Register("test:wait_for_sign_ins", func(tx *gorm.DB) {
+		if tx.Statement.Table != "users" {
+			return
+		}
+		if ready.Add(1) == attempts {
+			close(start)
+		}
+		select {
+		case <-start:
+		case <-ctx.Done():
+			tx.AddError(ctx.Err())
+		}
+	}))
+
+	var ids [attempts]string
+	var errs [attempts]error
+	var wg sync.WaitGroup
+	for i := range attempts {
+		wg.Go(func() {
+			ids[i], errs[i] = s.FindOrCreateGoogleUser(ctx, "google-1", "person@example.com")
+		})
+	}
+	wg.Wait()
+	require.EqualValues(t, attempts, ready.Load())
+
+	var users []user
+	require.NoError(t, s.db.Find(&users).Error)
+	require.Len(t, users, 1)
+	u := users[0]
+	require.NoError(t, uuid.Validate(u.ID))
+	require.Equal(t, "google-1", u.GoogleSub)
+	require.Equal(t, "person@example.com", u.Email)
+	for i := range attempts {
+		require.NoError(t, errs[i])
+		require.Equal(t, u.ID, ids[i])
+	}
+	var roles []userRole
+	require.NoError(t, s.db.Find(&roles).Error)
+	require.Equal(t, []userRole{{UserID: u.ID, Role: "user"}}, roles)
 }
 
 func TestAuthorizationCodeIsSingleUse(t *testing.T) {
