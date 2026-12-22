@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Identity · Architecture</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f5f7fb;color:#142747;font:15px/1.5 system-ui,sans-serif;display:grid;grid-template-columns:232px 1fr}
+aside{background:#102344;color:white;padding:30px 16px;min-height:100vh}
+.brand{font-size:21px;font-weight:650;letter-spacing:-.7px;display:flex;align-items:center;gap:12px;padding:0 10px 24px}
+.brand svg{color:#77e4cf;width:34px}
+small,.group{font-size:11px;text-transform:uppercase;letter-spacing:1.55px;font-weight:700}
+.group{margin:28px 12px 10px;color:#99aac5}
+nav a{display:flex;align-items:center;gap:12px;padding:11px 12px;color:#d4deef;text-decoration:none;border-radius:8px;margin-bottom:4px;font-weight:500;font-size:14px}
+nav a:before{content:attr(data-num);font:12px monospace;color:#8da6c9}
+nav a:hover,nav a.active{background:#233e67;color:white}
+nav a.active:before{color:#77e4cf}
+main{min-width:0;padding:0 4vw 40px}
+header,.row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+header{height:74px;border-bottom:1px solid #dfe5ef;font-size:14px;color:#546781}
+header span{background:#dbf4eb;color:#096455;padding:5px 12px;border-radius:20px;font-size:12px;font-weight:650}
+header span.draft{background:#fff0cc;color:#825412}
+h1{font-size:clamp(28px,3vw,40px);margin:26px 0 4px;letter-spacing:-1.4px}
+p{margin:0;color:#51627a;max-width:85ch}
+section,article{background:white;border:1px solid #dae2ed;border-radius:15px;margin-top:22px;overflow:hidden}
+.row{padding:10px 16px;border-bottom:1px solid #e6ecf4;color:#536783;flex-wrap:wrap}
+button,.row a{background:white;cursor:pointer;border:1px solid #dbe3ee;border-radius:7px;color:#233e67;padding:5px 11px;font:600 14px system-ui;text-decoration:none}
+button:hover,.row a:hover{background:#edf4ff}
+#canvas{height:clamp(360px,47vh,600px);overflow:auto;background:radial-gradient(#dce5f1 .85px,transparent 1px) 0 0/17px 17px}
+#graph{display:grid;place-items:center;min-height:100%;padding:20px;margin:auto}
+#compare[aria-pressed=true]{background:#fff1cf;border-color:#dfab4c;color:#734309}
+section:not(:fullscreen) #canvas.tall{height:clamp(480px,65vh,800px)}
+#graph svg{width:100%;height:auto;max-width:none!important}
+.node[role=button]{cursor:pointer}
+.node[role=button]:hover,.node[aria-pressed=true]{filter:drop-shadow(0 3px 4px #1751a670)}
+.node[aria-pressed=true] rect,.node[aria-pressed=true] path{stroke:#3185ed!important;stroke-width:3px!important}
+article{padding:18px 24px;border-left:4px solid #25857a;margin-top:14px}
+h2{font-size:18px;margin:0 0 5px}
+footer{margin-top:22px;font-size:13px;color:#657792}
+section:fullscreen #canvas{height:calc(100vh - 55px)}
+@media(max-width:800px){
+body{display:block}aside{min-height:0;padding:12px}.brand{font-size:18px;padding:0 6px 9px}.brand svg{width:24px}
+nav{display:flex;flex-wrap:wrap;gap:4px}nav a{white-space:nowrap;padding:8px}.group,nav a:before{display:none}
+header{height:56px;font-size:12px}h1{margin-top:14px}.row{padding:9px}#canvas{height:340px}
+}
+[hidden]{display:none!important}
+aside{position:sticky;top:0;height:100vh;overflow:auto;scrollbar-width:thin;padding:22px 14px}
+.brand{padding-bottom:18px}
+input{width:100%;padding:10px;border:1px solid #536a8c;border-radius:8px;background:#1a3359;color:white;font:13px system-ui}
+input::placeholder{color:#c3d1e6}
+nav a{font-size:13px;padding:7px 10px;margin-bottom:1px;line-height:1.35}
+nav a:before{font-size:11px}
+.group{margin:18px 10px 6px}
+#empty{padding:10px;font-size:13px}
+#related,#refs{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:16px}
+#related:empty,#refs:empty{display:none}
+main a{color:#174c95;text-underline-offset:3px}
+.chip{display:inline-block;font:550 13px system-ui;padding:5px 10px;border-radius:6px;border:1px solid #cddbee;background:#fff;text-decoration:none;overflow-wrap:anywhere;max-width:100%}
+.chip:hover{background:#e2edff}
+article .chip{margin:10px 6px 0 0}
+article{scroll-margin:20px}
+article.selected{border-color:#d39726;background:#fff9eb}
+#refs small,#related small{color:#576988;letter-spacing:1px}
+#refs{border-top:1px solid #dfe5ef;padding-top:16px}
+nav a.result{font-size:12px}
+h1{line-height:1.15}
+#description{margin-top:9px}
+header span{flex-shrink:0}
+#canvas{overscroll-behavior-x:contain}
+@media(min-width:801px){
+  #mobile{display:none}
+  nav a{padding:5px 10px}
+  .group{margin:13px 10px 4px}
+}
+@media(max-width:800px){
+body{grid-template-columns:1fr}
+aside{position:static;height:auto;min-height:0;padding:12px}
+.brand{padding:0 6px}
+#mobile{margin-left:auto;background:#243e66;color:white;border:1px solid #536a8c}
+aside:not(.open) :is(input,nav,#empty){display:none}
+input{margin-top:12px}
+nav{display:block}
+nav a{display:inline-flex}
+.group{display:block;margin:10px 4px 3px}
+header{font-size:11px}
+header span{padding:4px 8px}
+article{padding:14px}
+}
+</style>
+<aside>
+<div class="brand"><svg viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="18" cy="18" r="15"/><ellipse cx="18" cy="18" rx="7" ry="15" transform="rotate(45 18 18)"/><circle cx="18" cy="18" r="3" fill="currentColor"/></svg>Identity<button id="mobile" aria-expanded="false">Views ▾</button></div>
+<input type="search" id="search" placeholder="Find a view or IT-92 item" aria-label="Search views and history">
+<nav aria-label="Views"></nav>
+<div id="empty" hidden>No matches</div>
+</aside>
+<main>
+<header><div> KTH AI Society &nbsp; / &nbsp; Architecture</div> <span id="badge"></span></header>
+<h1></h1><p id="description"></p>
+<div id="related"></div>
+<section>
+<div class="row"><small id="label">Overview</small><button id="compare" hidden>Show IT-146 changes</button><div>
+<button id="minus" aria-label="Zoom out">−</button>
+<button id="fit">Fit</button>
+<button id="plus" aria-label="Zoom in">+</button>
+<button id="expand">Full screen</button>
+</div></div>
+<div id="canvas"><div id="graph"></div></div>
+</section>
+<div id="notes" aria-live="polite"></div>
+<div id="refs"></div>
+<footer>Application snapshot <a id="version"></a> · <a id="source">View Markdown</a></footer>
+</main>
+<script src="/mermaid.js"></script>
+<script type="module" src="/viewer.js"></script>
+</html>

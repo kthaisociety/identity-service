@@ -26,6 +26,9 @@ User management and Google Workspace administration are planned. The stack is Go
 
 ## Rules
 
+- When changing an operation or service boundary, update its [architecture diagram](docs/architecture/README.md)
+  and relevant issue history in the same review. Keep proposals separate and summarize the impact.
+
 - Read `CONTEXT.md` for vocabulary, `docs/adr/` for decisions and `docs/pcr/` for conventions before
   changing a part they cover. Record a new decision as a new ADR or PCR, never by editing an accepted one.
 - See ADRs 0006–0008 for the OIDC library, session store and key strategy.
