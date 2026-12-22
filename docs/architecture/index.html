@@ -87,7 +87,56 @@ header{font-size:11px}
 header span{padding:4px 8px}
 article{padding:14px}
 }
+body.overview{display:block}
+.overview aside,.overview main{display:none}
+#guide{max-width:1160px;margin:auto;padding:0 4vw 40px}
+#guide header{font-weight:600;color:#1c3966}
+#guide a,header a{color:#1751a6;font-weight:600;text-underline-offset:4px}
+#guide h1{margin-top:30px}
+#guide>p{font-size:17px;margin-top:10px}
+#guide h2{margin:28px 0 12px;font-size:20px}
+#guide ol{list-style:none;padding:0;display:grid;grid-template-columns:repeat(3,1fr);gap:16px;counter-reset:step}
+#guide li{counter-increment:step;background:white;border:1px solid #d5dfef;border-radius:16px;padding:22px;display:flex;flex-direction:column;gap:12px}
+#guide li:before{content:counter(step,decimal-leading-zero);color:#10665c;font:bold 14px monospace;letter-spacing:1px}
+#guide h3{margin:0;font-size:19px;line-height:1.25}
+#guide li a{margin-top:auto;font-size:14px}
+#guide details{border-top:1px solid #d6e0ef;padding:13px 0}
+#guide summary{cursor:pointer;font-size:16px;font-weight:600}
+#guide details p{margin:9px 0 3px 20px}
+#guide footer{display:flex;gap:18px;flex-wrap:wrap}
+@media(max-width:800px){
+  #guide ol{grid-template-columns:1fr}
+  #guide li{padding:16px;gap:8px}
+  #guide header{font-size:13px}
+}
 </style>
+<div id="guide" hidden role="main">
+<header>KTH AI Society &nbsp; / &nbsp; Identity <a href="#map">Full explorer →</a></header>
+<h1>How Identity works</h1>
+<p>Google confirms who you are. Identity connects you to a KTH AI Society account and supplies your roles. Each app decides what those roles let you do.</p>
+<h2>Imagine signing in to Lucid</h2>
+<ol>
+  <li><h3>You sign in</h3>
+    <p>Lucid sends your browser to Identity. You sign in with Google once. For the next 12 hours, Identity can recognize your browser when you visit another app.</p>
+    <a href="#login">Follow the browser →</a></li>
+  <li><h3>Lucid gets your tokens</h3>
+    <p>Your browser returns to Lucid with a one-time code. Lucid’s backend exchanges it privately with Identity for tokens that identify your account and carry your roles.</p>
+    <a href="#exchange">See the exchange →</a></li>
+  <li><h3>Lucid checks access</h3>
+    <p>Before allowing a protected action, Lucid checks that the access token is valid, meant for Lucid and still active. It then checks your permissions.</p>
+    <a href="#status">See the checks →</a></li>
+</ol>
+<h2>What happens next?</h2>
+<details><summary>Where does Identity remember me?</summary>
+<p>Your browser keeps a session cookie. Identity stores its hash in PostgreSQL alongside a reference to your account. PostgreSQL also holds roles and sign-in records. Optional Redis speeds up status checks and shares sign-in limits. <a href="#data">See the data model</a></p></details>
+<details><summary>What happens after an hour?</summary>
+<p>Your access token expires. If Lucid requested offline access, its backend can exchange a refresh token for new tokens without opening Google. Each renewal replaces the refresh token. Renewal ends at most 90 days after authentication. <a href="#refresh">Follow renewal</a></p></details>
+<details><summary>Does signing out of Lucid sign me out everywhere?</summary>
+<p>Lucid clears its own session and revokes its refresh token. With a matching live Identity session, browser logout also ends your Identity sessions and Lucid’s other refresh chains. Other apps can keep their own sessions. <a href="#logout">See what ends</a></p></details>
+<details><summary>What if someone reuses a code or token?</summary>
+<p>A validated repeat of an authorization code revokes that sign-in’s access and refresh tokens. Reusing an old refresh token ends its renewal chain. Cached access decisions can delay enforcement of a sign-in revocation by about 40 seconds plus request time. <a href="#replay">Compare the paths</a></p></details>
+<footer>Illustrative app flow · IT-92 snapshot <a href="#components">Inside Identity</a><a href="#history">Change history</a><a href="#compare">Proposed IT-146 changes</a></footer>
+</div>
 <aside>
 <div class="brand"><svg viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="18" cy="18" r="15"/><ellipse cx="18" cy="18" rx="7" ry="15" transform="rotate(45 18 18)"/><circle cx="18" cy="18" r="3" fill="currentColor"/></svg>Identity<button id="mobile" aria-expanded="false">Views ▾</button></div>
 <input type="search" id="search" placeholder="Find a view or IT-92 item" aria-label="Search views and history">
@@ -95,7 +144,7 @@ article{padding:14px}
 <div id="empty" hidden>No matches</div>
 </aside>
 <main>
-<header><div> KTH AI Society &nbsp; / &nbsp; Architecture</div> <span id="badge"></span></header>
+<header><a href="#overview">← Overview</a> <span id="badge"></span></header>
 <h1></h1><p id="description"></p>
 <div id="related"></div>
 <section>

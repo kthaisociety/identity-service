@@ -154,6 +154,14 @@ function mapView(notes){
 }
 async function render(){
   const rev=++revision
+  const overview=!location.hash || location.hash==='#overview'
+  document.body.classList.toggle('overview',overview)
+  $('#guide').hidden=!overview
+  if(overview){
+    document.title='How Identity works'
+    window.scrollTo(0,0)
+    return
+  }
   const {id,title,files}=current()
   const comparing=location.hash==='#compare'
   const raw=id==='history'?historyText:await markdown(id)

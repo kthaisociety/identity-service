@@ -11,7 +11,9 @@ npm install --prefix docs/architecture/.local --no-package-lock --no-save --igno
 node docs/architecture/serve.mjs
 ```
 
-Open [the viewer](http://127.0.0.1:18046/). Select a component, follow **Changes** to an issue item, or choose **Show IT-146 changes** to see the proposed caller and affected components in gold. Scroll inside a diagram, zoom or use **Fit**. Stop the foreground server with Ctrl+C.
+Open [the overview](http://127.0.0.1:18046/) for a three-step example of signing in to Lucid. Expand a question or follow a link to a detailed diagram.
+
+In the [full explorer](http://127.0.0.1:18046/#map), select a component, follow **Changes** to an issue item, or choose **Show IT-146 changes** to see the proposed caller and affected components in gold. Scroll inside a diagram, zoom or use **Fit**. Stop the foreground server with Ctrl+C.
 
 ## Browse the reference
 

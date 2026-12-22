@@ -12,6 +12,13 @@ try {
   page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()) })
   page.setDefaultTimeout(4000)
   await page.goto('http://127.0.0.1:18046/')
+  await page.waitForSelector('#guide')
+  assert.equal(await page.locator('#guide li').count(), 3)
+  await page.click('#guide summary >> nth=1')
+  await page.click('#guide a[href="#refresh"]')
+  await page.waitForSelector('#source[href="refresh.md"]')
+  await page.click('main header a')
+  await page.click('#guide header a')
   for (const { id, files } of pages) {
     for (const file of files) await access(new URL('../../' + file, import.meta.url))
     await page.click('nav a[href="#' + id + '"]')
