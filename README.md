@@ -10,6 +10,8 @@ User management, Workspace administration and app integration are later rollout 
 
 ## Start here
 
+Explore the [architecture diagrams and change history](docs/architecture/README.md) for a visual walkthrough of the service.
+
 1. Read [`CONTEXT.md`](CONTEXT.md) for the vocabulary.
 2. Read the decisions in [`docs/adr/`](docs/adr/), including the [OIDC library](docs/adr/0006-zitadel-oidc-provider-library.md),
    [SSO sessions](docs/adr/0007-postgres-sso-sessions.md), [signing key](docs/adr/0008-single-configured-signing-key.md),
